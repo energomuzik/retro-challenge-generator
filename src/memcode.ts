@@ -93,7 +93,8 @@ const eqF = (a: number, b: number) => Math.abs(a - b) <= Math.abs(b) * 1e-3 + 1e
 /** Равенство с допуском ТОЛЬКО для float; целые сравниваются точно. */
 const sameVal = (a: number, b: number, float: boolean) => (float ? eqF(a, b) : a === b);
 
-/** Сравнение по оператору условия. */
+/** Сравнение по оператору условия. op 'oam' здесь не бывает — спрайтовые условия
+ *  проверяются отдельным сканом oamHit ДО вызова opOk; для целостности вернём false. */
 export function opOk(cur: number, op: CodeOp, v: number, float: boolean): boolean {
   const eq = sameVal(cur, v, float);
   switch (op) {
@@ -103,6 +104,7 @@ export function opOk(cur: number, op: CodeOp, v: number, float: boolean): boolea
     case 'lt': return cur < v;
     case 'ge': return cur > v || eq;
     case 'le': return cur < v || eq;
+    case 'oam': return false; // спрайтовые условия проверяются oamHit, не opOk
   }
 }
 
@@ -123,13 +125,17 @@ export const parseHex = (s: string): number | null => {
 
 /** Условие → строка «RPC1:001AB2C8:u8:eq:3». v0.195: двухфазное условие «БЫЛО → СТАЛО»
  *  сериализуется тремя сегментами через «>»: фаза 1 > фаза 2 > секунд удержания,
- *  например «RPC1:001AB2C8:u8:gt:0>RPC1:001AB2C8:u8:eq:0>0» (был жив → стал 0). */
+ *  например «RPC1:001AB2C8:u8:gt:0>RPC1:001AB2C8:u8:eq:0>0» (был жив → стал 0).
+ *  v0.198: ОДНОФАЗНОЕ условие с удержанием сериализуется хвостом «>N»
+ *  («RPC1:00000200:u8:oam:66>3» — тайл 66 виден 3 с подряд), join/latch не
+ *  сериализуются — они живут в объекте условия внутри карты. */
 export const formatCond = (c: MemCond): string => c.then
   ? `${CODE_PREFIX}:${hex8(c.a)}:${c.t}:${c.op}:${c.v}>${formatCond(c.then)}>${c.holdSec ?? 0}`
-  : `${CODE_PREFIX}:${hex8(c.a)}:${c.t}:${c.op}:${c.v}`;
+  : `${CODE_PREFIX}:${hex8(c.a)}:${c.t}:${c.op}:${c.v}` + ((c.holdSec ?? 0) > 0 ? `>${c.holdSec}` : '');
 
 /** Строка → условие (терпит лишние пробелы, 0x-префикс, строчные буквы).
- *  v0.195: понимает и двухфазный вид «фаза1>фаза2>секунд». */
+ *  v0.195: понимает и двухфазный вид «фаза1>фаза2>секунд».
+ *  v0.198: понимает однофазный вид с удержанием «…:V>N» и оператор 'oam' («спрайт»). */
 export function parseCond(s: string): MemCond | null {
   const str = s.trim();
   if (str.includes('>')) {
@@ -137,9 +143,16 @@ export function parseCond(s: string): MemCond | null {
     if (segs.length < 2 || segs.length > 3) return null;
     const first = parseCond(segs[0]);
     const second = parseCond(segs[1]);
-    if (!first || !second) return null;
-    const hold = segs.length > 2 ? Number(segs[2]) : 0;
-    return { ...first, then: second, holdSec: Number.isFinite(hold) && hold > 0 ? Math.min(60, Math.round(hold)) : 0 };
+    if (first && second) {
+      const hold = segs.length > 2 ? Number(segs[2]) : 0;
+      return { ...first, then: second, holdSec: Number.isFinite(hold) && hold > 0 ? Math.min(60, Math.round(hold)) : 0 };
+    }
+    /* v0.198: одна фаза + число справа — «…:V>N» = ДЕРЖАТЬ N секунд (однофазное удержание) */
+    if (first && segs.length === 2 && /^\d+(\.\d+)?$/.test(segs[1])) {
+      const h1 = Number(segs[1]);
+      if (h1 > 0) return { ...first, holdSec: Math.min(60, Math.round(h1)) };
+    }
+    return null;
   }
   const parts = str.split(/[:|,\s]+/).filter(Boolean);
   if (parts.length < 5 || parts[0].toUpperCase() !== CODE_PREFIX) return null;
@@ -147,18 +160,38 @@ export function parseCond(s: string): MemCond | null {
   const t = parts[2].toLowerCase() as CodeType;
   const op = parts[3].toLowerCase() as CodeOp;
   const v = Number(parts[4]);
-  if (a === null || !(t in CODE_TYPE_LABEL) || !(['eq', 'ne', 'gt', 'lt', 'ge', 'le'] as CodeOp[]).includes(op) || !Number.isFinite(v)) return null;
+  if (a === null || !(t in CODE_TYPE_LABEL) || !(['eq', 'ne', 'gt', 'lt', 'ge', 'le', 'oam'] as CodeOp[]).includes(op) || !Number.isFinite(v)) return null;
   return { a, t, op, v };
 }
 
-export const OP_LABEL: Record<CodeOp, string> = { eq: '=', ne: '≠', gt: '>', lt: '<', ge: '≥', le: '≤' };
+export const OP_LABEL: Record<CodeOp, string> = { eq: '=', ne: '≠', gt: '>', lt: '<', ge: '≥', le: '≤', oam: '👾 спрайт' };
+
+/* ---------- v0.198: «СПРАЙТ НА ЭКРАНЕ» (op='oam') ----------
+   NES хранит спрайты в OAM-таблице: 64 спрайта × 4 байта (Y, номер тайла, атрибуты, X).
+   Условие «тайл X виден на экране» = в таблице по адресу a есть спрайт с тайлом v,
+   у которого Y ≤ 0xDF (игры прячут неиспользуемые спрайты за нижней границей, Y ≥ 0xEF).
+   Адрес a — начало OAM-таблицы В ПАМЯТИ ЯДРА (смещение в куче WASM — у каждого ядра
+   своё; его находит сканер «👾 Спрайты» в CodeSearch). Работает для NES-ромов. */
+export const oamHit = (heap: Uint8Array, base: number, tile: number): boolean => {
+  for (let i = 0; i < 64; i++) {
+    const o = base + i * 4;
+    if (o + 3 >= heap.length) return false;
+    if (heap[o + 1] === tile && heap[o] <= 0xdf) return true;
+  }
+  return false;
+};
 
 /** Условие человеческим языком — для редактора заданий и подсказок в игре.
- *  v0.195: двухфазное — «сначала …, а ЗАТЕМ … (продержавшись N с)». */
+ *  v0.195: двухфазное — «сначала …, а ЗАТЕМ … (продержавшись N с)».
+ *  v0.198: спрайтовое условие и однофазное удержание; латч «запомнить выполнение». */
 export const memCondText = (c: MemCond) => {
-  const one = (x: MemCond) => `память 0x${hex8(x.a)} (${CODE_TYPE_LABEL[x.t]}) ${OP_LABEL[x.op]} ${x.v}`;
-  if (!c.then) return one(c);
-  return `СНАЧАЛА ${one(c)}, а ЗАТЕМ ${one(c.then)}` + (c.holdSec ? `, продержавшись ${c.holdSec} с` : '');
+  const one = (x: MemCond) => x.op === 'oam'
+    ? `спрайт NES на экране: тайл ${x.v} (OAM 0x${hex8(x.a)})`
+    : `память 0x${hex8(x.a)} (${CODE_TYPE_LABEL[x.t]}) ${OP_LABEL[x.op]} ${x.v}`;
+  const tail = (holdSec?: number, latch?: boolean) =>
+    (holdSec ? `, продержавшись ${holdSec} с` : '') + (latch ? ' — ЗАПОМНИТЬ выполнение (однажды выполнившись — считается до конца задания)' : '');
+  if (!c.then) return one(c) + tail(c.holdSec, c.latch);
+  return `СНАЧАЛА ${one(c)}, а ЗАТЕМ ${one(c.then)}` + tail(c.holdSec, c.latch);
 };
 
 /* ---------- сканер ---------- */

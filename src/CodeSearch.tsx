@@ -90,6 +90,17 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
   const [condThenOp, setCondThenOp] = useState<CodeOp>('eq');
   const [condThenVal, setCondThenVal] = useState('0');
   const [condHold, setCondHold] = useState('0');
+  /* ---------- v0.198: СКАНЕР СПРАЙТОВ (OAM NES) — «спрайт на экране» ----------
+     Ищет в памяти ядра OAM-таблицы (64 спрайта × 4 байта: Y, тайл, атрибуты, X) и показывает
+     живой список тайлов на экране: клик по тайлу делает готовое условие «спрайт на экране»
+     (op 'oam') для редактора заданий — чтобы отличать «дошёл до финала» от «убил босса». */
+  const [oamOpen, setOamOpen] = useState(false);
+  const [oamBusy, setOamBusy] = useState(false);
+  const [oamCands, setOamCands] = useState<{ a: number; valid: number; tiles: number }[]>([]);
+  const [oamPage, setOamPage] = useState<number | null>(null);
+  const [oamRows, setOamRows] = useState<{ tile: number; n: number; x: number; y: number }[]>([]);
+  const [oamPageIn, setOamPageIn] = useState('');
+  const oamPageRef = useRef<number | null>(null);
   const [wallOpen, setWallOpen] = useState(false);
   const [wallAddr, setWallAddr] = useState(0);
   const [wallIn, setWallIn] = useState('');
@@ -171,6 +182,83 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
     const iv = setInterval(refreshWall, WALL_MS);
     return () => clearInterval(iv);
   }, [wallOpen, wallLive, refreshWall]);
+
+  /* ---------- v0.198: СКАНЕР СПРАЙТОВ (OAM NES) ----------
+     Полный проход по памяти чанками (как runScan): окно из 64 спрайтов × 4 байта похоже на
+     OAM, если среди ВИДИМЫХ спрайтов (Y ≤ 0xDF) хватает разных тайлов. Смещение шага 4 байта —
+     OAM-таблицы выровнены в эмулируемом ОЗУ; в куче WASM начало ОЗУ тоже выровнено.
+     Сканирование ДОРОГОЕ — только по кнопке; живой список тайлов выбранной страницы — дёшево
+     (256 байт раз в 650 мс). */
+  const scanOamPages = async () => {
+    const heap = getHeap();
+    if (!heap) { toast('Память ядра ещё не готова — дайте игре запуститься', 'err'); return; }
+    setOamBusy(true);
+    setOamCands([]);
+    const found: { a: number; valid: number; tiles: number }[] = [];
+    const CHUNK = 4 * 1024 * 1024;
+    for (let start = 0; start + 255 < heap.length && found.length < 6; start += CHUNK) {
+      const end = Math.min(heap.length - 256, start + CHUNK);
+      for (let o = start; o <= end; o += 4) {
+        /* дешёвый семпл 8 спрайтов из 64: видно ли вообще спрайтовую структуру */
+        let sample = 0;
+        for (let i = 0; i < 64; i += 8) {
+          const p = o + i * 4;
+          if (heap[p] <= 0xdf && heap[p + 1] !== 0) sample++;
+        }
+        if (sample < 6) continue;
+        /* полный подсчёт окна */
+        let valid = 0;
+        const tiles = new Set<number>();
+        for (let i = 0; i < 64; i++) {
+          const p = o + i * 4;
+          const y = heap[p], tl = heap[p + 1];
+          if (y <= 0xdf && tl !== 0) { valid++; tiles.add(tl); }
+        }
+        if (valid >= 24 && tiles.size >= 2) found.push({ a: o, valid, tiles: tiles.size });
+      }
+      await new Promise((r) => setTimeout(r, 0)); // yield странице — игра продолжает крутиться
+    }
+    /* дедуп: одна таблица видна под 4-байтовыми сдвигами и в зеркалах — оставляем по одной на 256 байт */
+    const dedup: { a: number; valid: number; tiles: number }[] = [];
+    for (const c of found) {
+      if (!dedup.some((d) => Math.abs(d.a - c.a) < 256)) dedup.push(c);
+    }
+    setOamCands(dedup.slice(0, 6));
+    setOamBusy(false);
+    if (!dedup.length) {
+      toast('OAM-таблиц не нашлось. Проверяйте В МОМЕНТ игры, когда спрайты на экране, или впишите адрес страницы вручную', 'err');
+    } else {
+      setOamPage(dedup[0].a);
+      oamPageRef.current = dedup[0].a;
+      toast(`OAM-подобных таблиц: ${dedup.length} — открыта первая (0x${hex8(dedup[0].a)}). Кликните по тайлу в списке — станет условием задания`, 'ok');
+    }
+  };
+
+  /* живой список тайлов выбранной OAM-страницы */
+  useEffect(() => {
+    if (!oamOpen || oamPage === null) return;
+    oamPageRef.current = oamPage;
+    const refresh = () => {
+      const heap = getHeap();
+      const pg = oamPageRef.current;
+      if (!heap || pg === null) return;
+      const byTile = new Map<number, { n: number; x: number; y: number }>();
+      for (let i = 0; i < 64; i++) {
+        const p = pg + i * 4;
+        if (p + 3 >= heap.length) break;
+        const y = heap[p], tl = heap[p + 1], x = heap[p + 3];
+        if (y <= 0xdf) {
+          const e = byTile.get(tl) ?? { n: 0, x, y };
+          e.n += 1; e.x = x; e.y = y;
+          byTile.set(tl, e);
+        }
+      }
+      setOamRows([...byTile.entries()].sort((a, b) => a[0] - b[0]).map(([tile, e]) => ({ tile, n: e.n, x: e.x, y: e.y })));
+    };
+    refresh();
+    const iv = setInterval(refresh, 650);
+    return () => clearInterval(iv);
+  }, [oamOpen, oamPage]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /* v0.70: правка байта из стены — ввод в ДЕСЯТИЧНОМ виде (0–255) или 0x-hex (0x00–0xFF);
      после записи снимок перечитывается сразу — записанный байт подсветится красным */
@@ -365,14 +453,16 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
   };
 
   /* v0.196: condCode собирается сразу двухфазным, когда включён «было → стало»:
-     «RPC1:…:gt:0>RPC1:…:eq:0>N» — копия и база кодов получают верный код без ручной правки. */
+     «RPC1:…:gt:0>RPC1:…:eq:0>N» — копия и база кодов получают верный код без ручной правки.
+     v0.198: у ОДНОФАЗНОГО условия поле «ДЕРЖАТЬ» (у спрайтовых — «виден N с подряд»)
+     сериализуется хвостом «>N». */
   const condCode = condAddr !== null ? formatCond(condTwo
     ? {
         a: condAddr, t, op: condOp, v: Number(condVal) || 0,
         then: { a: condAddr, t, op: condThenOp, v: Number(condThenVal) || 0 },
         holdSec: Number.isFinite(Number(condHold)) && Number(condHold) > 0 ? Math.min(60, Math.round(Number(condHold))) : 0,
       }
-    : { a: condAddr, t, op: condOp, v: Number(condVal) || 0 }) : '';
+    : { a: condAddr, t, op: condOp, v: Number(condVal) || 0, holdSec: Number.isFinite(Number(condHold)) && Number(condHold) > 0 ? Math.min(60, Math.round(Number(condHold))) : 0 }) : '';
   const condValid = condAddr !== null && condVal.trim() !== '' && Number.isFinite(Number(condVal))
     && (!condTwo || (condThenVal.trim() !== '' && Number.isFinite(Number(condThenVal))));
   const toggleCondTwo = () => {
@@ -696,13 +786,22 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
               <div className="font-pixel text-[8px] text-gold uppercase">шаг 3 · условие задания (одно условие — одно задание)</div>
               <div className="flex items-center gap-2 flex-wrap text-[12px]">
                 <span className="font-mono text-sky">0x{hex8(condAddr)}</span>
-                <span className="tick-label text-faint">{CODE_TYPE_LABEL[t]}</span>
-                {condSel !== undefined && <span className="tick-label text-faint">сейчас там: {condSel.v.join(' · ')}</span>}
+                <span className="tick-label text-faint">{condOp === 'oam' ? 'OAM-таблица NES' : CODE_TYPE_LABEL[t]}</span>
+                {condOp !== 'oam' && condSel !== undefined && <span className="tick-label text-faint">сейчас там: {condSel.v.join(' · ')}</span>}
                 <select className="field-in px-2 py-1.5 text-[11px]" value={condOp} onChange={(e) => setCondOp(e.target.value as CodeOp)}>
                   {OPS.map((k) => <option key={k} value={k}>{OP_LABEL[k]}</option>)}
+                  {/* v0.198: «спрайт на экране» ставится сканером «👾 Спрайты», руками не выбирают */}
+                  <option value="oam">👾 спрайт на экране</option>
                 </select>
-                <input className="field-in w-28 px-2 py-1.5 text-[12px]" value={condVal} onChange={(e) => setCondVal(e.target.value)} placeholder="значение" />
+                <input className="field-in w-28 px-2 py-1.5 text-[12px]" value={condVal} onChange={(e) => setCondVal(e.target.value)} placeholder={condOp === 'oam' ? 'номер тайла' : 'значение'} />
               </div>
+              {condOp === 'oam' && (
+                <p className="text-[10.5px] text-teal leading-tight">
+                  👾 РЕЖИМ СПРАЙТА: адрес — начало OAM-таблицы NES в памяти ядра (64 спрайта × 4 байта: Y, тайл, атрибуты, X),
+                  «значение» — номер тайла. Найдите и то и другое сканером «👾 Спрайты» ниже (или стеной кода: строка из 64
+                  четвёрок, второй байт каждой — тайл). В задании условие выполнится, когда тайл появится на экране.
+                </p>
+              )}
               {/* v0.196: ДВУХФАЗНОЕ «БЫЛО → СТАЛО» — кнопка сразу в CodeSearch (как в редакторе заданий):
                  включил — оператор/значение выше становятся фазой 1 «БЫЛО», фаза 2 «СТАЛО» собирается ниже,
                  и «Скопировать код условия» отдаёт готовый двухфазный код «фаза1>фаза2>секунд». */}
@@ -730,6 +829,13 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
                     <input type="number" min={0} max={60} step={1} className="field-in w-16 px-2 py-1.5 text-[12px]" value={condHold} onChange={(e) => setCondHold(e.target.value)} title="Сколько секунд «стало» должно продержаться подряд (0 = сразу, ~1 с — два опроса по 500 мс)" />
                     <span className="text-[10px] text-faint">секунд (0 = сразу, ~1 с)</span>
                   </div>
+                </div>
+              )}
+              {condOp === 'oam' && !condTwo && (
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-[10px] text-faint font-pixel">ВИДЕН ПОДРЯД:</span>
+                  <input type="number" min={0} max={60} step={1} className="field-in w-16 px-2 py-1.5 text-[12px]" value={condHold} onChange={(e) => setCondHold(e.target.value)} title="Сколько секунд тайл должен быть на экране подряд (0 = ~1 с, два опроса по 500 мс)" />
+                  <span className="text-[10px] text-faint">секунд (0 = сразу, ~1 с)</span>
                 </div>
               )}
               <p className="text-[10.5px] text-dim leading-tight">
@@ -861,6 +967,62 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
                   рядом с адресом жизней обычно лежат соседние счётчики игры. Стена живёт вместе с игрой (галка «живой»).
                   <b className="text-teal"> Клик по байту — правка на месте:</b> введите число 0…255 (или 0x00…0xFF) и нажмите Enter — значение запишется в память игры сразу.
                 </p>
+              </>
+            )}
+          </div>
+
+          {/* ---------- v0.198: СКАНЕР СПРАЙТОВ (OAM NES) ---------- */}
+          <div className="border-2 border-edge px-3 py-3 space-y-2">
+            <button className="flex items-center gap-1.5 cursor-pointer" onClick={() => { setOamOpen((v) => !v); sfx.click(); }}>
+              <span className={`text-[10px] ${oamOpen ? 'text-gold' : 'text-faint'}`}>{oamOpen ? '▾' : '▸'}</span>
+              <span className="font-pixel text-[8px] text-gold uppercase">👾 спрайты (OAM) — «спрайт на экране» для заданий</span>
+            </button>
+            {oamOpen && (
+              <>
+                <p className="text-[10.5px] text-dim leading-tight">
+                  NES хранит спрайты в OAM-таблице (64 спрайта × 4 байта: Y, тайл, атрибуты, X). Сканер находит такие таблицы
+                  в памяти ядра и показывает, КАКИЕ ТАЙЛЫ сейчас на экране. Сделайте условие «тайл X на экране» для задания —
+                  так засчитывают концовки и переходы, когда байт состояния найти не удалось («дошёл до финала» — особый
+                  спрайт появился). Условие ставится кнопкой 🎯 у тайла, затем «шаг 3» собирает код RPC1:…:oam:…
+                </p>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <PxBtn color="teal" small disabled={oamBusy || !heapReady} onClick={() => void scanOamPages()} title="Просканировать память ядра в поисках OAM-таблиц (несколько секунд)">
+                    {oamBusy ? 'Сканирую…' : '👾 Найти OAM-таблицы'}
+                  </PxBtn>
+                  <span className="text-[10px] text-faint">или адрес страницы вручную:</span>
+                  <input className="field-in w-28 px-2 py-1 text-[11px] font-mono" placeholder="00000200" value={oamPageIn}
+                    onChange={(e) => setOamPageIn(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === 'Enter') { const n = parseHex(oamPageIn); if (n !== null) { setOamPage(n); oamPageRef.current = n; } } }} />
+                  <GhostBtn small onClick={() => { const n = parseHex(oamPageIn); if (n !== null) { setOamPage(n); oamPageRef.current = n; } else toast('Адрес — hex, например 00000200', 'err'); }}>Открыть</GhostBtn>
+                </div>
+                {oamCands.length > 0 && (
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-[10px] text-faint">кандидаты:</span>
+                    {oamCands.map((c) => (
+                      <button key={c.a} className={`px-1.5 py-0.5 text-[10.5px] font-mono cursor-pointer border ${oamPage === c.a ? 'border-gold text-gold' : 'border-edge text-sky hover:text-gold'}`}
+                        title={`${c.valid} видимых спрайтов, ${c.tiles} разных тайлов — клик: открыть эту таблицу`}
+                        onClick={() => { setOamPage(c.a); oamPageRef.current = c.a; sfx.click(); }}>
+                        0x{hex8(c.a)} ({c.valid})
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {oamPage !== null && (
+                  <div className="space-y-1">
+                    <div className="tick-label text-faint">тайлы на экране сейчас (0x{hex8(oamPage)}) — 🎯 делает условием задания:</div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {oamRows.length === 0 && <span className="text-[10.5px] text-coral">видимых спрайтов нет — страница не та, или всё за нижней границей</span>}
+                      {oamRows.map((r) => (
+                        <button key={r.tile}
+                          className={`px-1.5 py-0.5 text-[10.5px] font-mono cursor-pointer border ${condOp === 'oam' && condAddr === oamPage && condVal === String(r.tile) ? 'border-gold text-gold' : 'border-edge text-paper hover:text-gold hover:border-gold/60'}`}
+                          title={`тайл ${r.tile} (0x${r.tile.toString(16).toUpperCase().padStart(2, '0')}) — спрайтов на экране: ${r.n}, последний X=${r.x} Y=${r.y}. Клик: сделать условием «спрайт на экране»`}
+                          onClick={() => { setCondAddr(oamPage); setCondOp('oam'); setCondVal(String(r.tile)); setCondHold('0'); setCondTwo(false); sfx.click(); }}>
+                          тайл {r.tile}{r.n > 1 ? ` ×${r.n}` : ''} 🎯
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </>
             )}
           </div>

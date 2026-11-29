@@ -1276,9 +1276,9 @@ export default function TaskEditor() {
                             placeholder="RPC1:001AB2C8:u8:eq:3"
                             value={codeIn}
                             onChange={(e) => { setCodeIn(e.target.value); setCodeErr(''); }}
-                            onKeyDown={(e) => { if (e.key === 'Enter') { const c = parseCond(codeIn); if (c) { setFCond(c); sfx.hover(); } else setCodeErr('Не разобрать — нужен код вида RPC1:001AB2C8:u8:eq:3'); } }}
+                            onKeyDown={(e) => { if (e.key === 'Enter') { const c = parseCond(codeIn); if (c) { setFCond({ ...c, latch: fCond?.latch }); sfx.hover(); } else setCodeErr('Не разобрать — нужен код вида RPC1:001AB2C8:u8:eq:3'); } }}
                           />
-                          <GhostBtn small onClick={() => { const c = parseCond(codeIn); if (c) { setFCond(c); setCodeErr(''); sfx.hover(); } else setCodeErr('Не разобрать — нужен код вида RPC1:001AB2C8:u8:eq:3'); }} title="Разобрать код условия">Разобрать</GhostBtn>
+                          <GhostBtn small onClick={() => { const c = parseCond(codeIn); if (c) { setFCond({ ...c, latch: fCond?.latch }); setCodeErr(''); sfx.hover(); } else setCodeErr('Не разобрать — нужен код вида RPC1:001AB2C8:u8:eq:3'); }} title="Разобрать код условия (галочка «запомнить выполнение» сохраняется)">Разобрать</GhostBtn>
                           {fCond && <GhostBtn small onClick={() => { setFCond(null); setCodeIn(''); }} title="Убрать зачёт по коду">{Ic.cross(11)}</GhostBtn>}
                         </div>
                         {codeErr && <p className="text-[10.5px] text-coral">{codeErr}</p>}
@@ -1305,6 +1305,11 @@ export default function TaskEditor() {
                                 {fCond.then ? '− Двухфазное' : '+ Двухфазное (было → стало)'}
                               </GhostBtn>
                               <span className="text-[10px] text-faint">стандарт ретро-ачивок: СНАЧАЛА «было», ПОТОМ «стало»</span>
+                              {/* v0.198: ЗАПОМНИТЬ ВЫПОЛНЕНИЕ (латч) — однажды выполнившись, условие
+                                  считается выполненным до конца задания, даже если значение ушло */}
+                              <label className="flex items-center gap-1 tick-label text-[10px] text-faint cursor-pointer" title="ЗАПОМНИТЬ выполнение: однажды выполнившись (продержавшись нужные секунды), условие считается выполненным ДО КОНЦА задания, даже если значение потом изменилось. Сброс — при перезапуске задания или ядра">
+                                <input type="checkbox" checked={!!fCond.latch} onChange={(e) => setFCond({ ...fCond, latch: e.target.checked })} /> запомнить выполнение
+                              </label>
                             </div>
                             {fCond.then && (
                               <div className="space-y-1.5 border-2 border-[rgba(74,88,168,0.45)] px-2 py-2">
@@ -1333,31 +1338,62 @@ export default function TaskEditor() {
                             <p className="text-[10px] text-faint leading-tight">Адрес привязан к ЭТОМУ файлу рома. Другой дамп той же игры может не совпасть — тогда пересоберите условие через CodeSearch.</p>
                           </div>
                         )}
-                        {/* v0.197: ДОПОЛНИТЕЛЬНЫЕ УСЛОВИЯ ЗАЧЁТА — кнопка «+ Условие победы».
-                           Работают и БЕЗ основного кода. Зачёт = основной код И ВСЕ дополнительные
-                           (логическое И) — например «HP босса = 0 И ключ = 3». */}
+                        {/* v0.197/v0.198: ДОПОЛНИТЕЛЬНЫЕ УСЛОВИЯ ЗАЧЁТА — «+ Условие победы» / «+ Спрайт (OAM)».
+                            Работают и БЕЗ основного кода. Условия собираются в ЦЕПОЧКУ слева направо:
+                            основной код «И/ИЛИ» усл.1 «И/ИЛИ» усл.2 … (переключатель И/ИЛИ у каждого
+                            условия; по умолчанию И). «запомнить» — латч: однажды выполнившись, условие
+                            считается до конца задания (сброс при перезапуске). */}
                         <div className="space-y-1.5 pt-1 border-t border-[rgba(46,230,168,0.25)]">
                           {fCondX.map((e, i) => (
                             <div key={i} className="space-y-1 border border-[rgba(46,230,168,0.35)] px-2 py-1.5">
                               <div className="flex items-center gap-1.5 flex-wrap">
                                 <span className="text-[10px] font-pixel text-teal uppercase shrink-0">условие победы #{i + 1}</span>
+                                {i > 0 || !!fCond ? (
+                                  <GhostBtn small
+                                    onClick={() => setFCondX(fCondX.map((x, j) => (j === i && x.cond ? { ...x, cond: { ...x.cond, join: ((x.cond.join ?? 'and') === 'and' ? 'or' : 'and') as 'and' | 'or' } } : x)))}
+                                    title="Как соединять С ПРЕДЫДУЩИМ результатом цепочки: И — выполнится вместе с предыдущими (обязательное); ИЛИ — достаточно одного. У первого условия при пустом «Зачёте по коду» переключатель не действует (оно начинает цепочку)"
+                                  >
+                                    {(e.cond?.join ?? 'and') === 'or' ? 'ИЛИ' : 'И'}
+                                  </GhostBtn>
+                                ) : null}
                                 <input
                                   className="field-in flex-1 min-w-[160px] px-2 py-1 text-[11px] font-mono"
                                   placeholder="RPC1:001AB2C8:u8:eq:3"
                                   value={e.raw}
                                   onChange={(ev) => setFCondX(fCondX.map((x, j) => (j === i ? { ...x, raw: ev.target.value, err: '' } : x)))}
-                                  onKeyDown={(ev) => { if (ev.key === 'Enter') { const c = parseCond(e.raw); setFCondX(fCondX.map((x, j) => (j === i ? { ...x, cond: c, err: c ? '' : 'Не разобрать — нужен код вида RPC1:001AB2C8:u8:eq:3' } : x))); } }}
+                                  onKeyDown={(ev) => { if (ev.key === 'Enter') { const c = parseCond(e.raw); setFCondX(fCondX.map((x, j) => (j === i ? { ...x, cond: c ? { ...c, join: e.cond?.join, latch: e.cond?.latch } : c, err: c ? '' : 'Не разобрать — нужен код вида RPC1:001AB2C8:u8:eq:3' } : x))); } }}
                                 />
-                                <GhostBtn small onClick={() => { const c = parseCond(e.raw); setFCondX(fCondX.map((x, j) => (j === i ? { ...x, cond: c, err: c ? '' : 'Не разобрать — нужен код вида RPC1:001AB2C8:u8:eq:3' } : x))); if (c) sfx.hover(); }} title="Разобрать код условия">Разобрать</GhostBtn>
+                                <GhostBtn small onClick={() => { const c = parseCond(e.raw); setFCondX(fCondX.map((x, j) => (j === i ? { ...x, cond: c ? { ...c, join: e.cond?.join, latch: e.cond?.latch } : c, err: c ? '' : 'Не разобрать — нужен код вида RPC1:001AB2C8:u8:eq:3' } : x))); if (c) sfx.hover(); }} title="Разобрать код условия (переключатель И/ИЛИ и галочка «запомнить» сохраняются)">Разобрать</GhostBtn>
+                                <label className="flex items-center gap-1 tick-label text-[10px] text-faint cursor-pointer" title="ЗАПОМНИТЬ выполнение этого условия: однажды выполнившись — считается до конца задания (сброс при перезапуске задания)">
+                                  <input type="checkbox" checked={!!e.cond?.latch} onChange={(ev) => setFCondX(fCondX.map((x, j) => (j === i && x.cond ? { ...x, cond: { ...x.cond, latch: ev.target.checked } } : x)))} /> запомнить
+                                </label>
                                 <GhostBtn small onClick={() => setFCondX(fCondX.filter((_, j) => j !== i))} title="Убрать это условие победы">{Ic.cross(11)}</GhostBtn>
                               </div>
+                              {/* v0.198: у спрайтового условия (op 'oam') — свои поля: страница/тайл/сколько секунд виден */}
+                              {e.cond?.op === 'oam' && (
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="text-[10px] text-faint font-pixel">👾 OAM-страница:</span>
+                                  <input className="field-in w-24 px-1.5 py-0.5 text-[11px] font-mono" value={hex8(e.cond.a)}
+                                    onChange={(ev) => { const n = parseHex(ev.target.value); if (n !== null) setFCondX(fCondX.map((x, j) => (j === i && x.cond ? { ...x, cond: { ...x.cond, a: n }, raw: formatCond({ ...x.cond, a: n }) } : x))); }}
+                                    title="Начало OAM-таблицы (64 спрайта × 4 байта) В ПАМЯТИ ЯДРА — его находит сканер «👾 Спрайты» в CodeSearch" />
+                                  <span className="text-[10px] text-faint">тайл:</span>
+                                  <input type="number" min={0} max={255} className="field-in w-16 px-1.5 py-0.5 text-[11px]" value={String(e.cond.v)}
+                                    onChange={(ev) => { const n = Math.max(0, Math.min(255, Math.floor(Number(ev.target.value) || 0))); setFCondX(fCondX.map((x, j) => (j === i && x.cond ? { ...x, cond: { ...x.cond, v: n }, raw: formatCond({ ...x.cond, v: n }) } : x))); }}
+                                    title="Номер тайла спрайта (0–255) — из списка сканера «👾 Спрайты»" />
+                                  <span className="text-[10px] text-faint">виден подряд, с:</span>
+                                  <input type="number" min={0} max={60} className="field-in w-14 px-1.5 py-0.5 text-[11px]" value={String(e.cond.holdSec ?? 0)}
+                                    onChange={(ev) => { const n = Math.max(0, Math.min(60, Math.round(Number(ev.target.value) || 0))); setFCondX(fCondX.map((x, j) => (j === i && x.cond ? { ...x, cond: { ...x.cond, holdSec: n }, raw: formatCond({ ...x.cond, holdSec: n }) } : x))); }}
+                                    title="Сколько секунд тайл должен быть на экране подряд (0 = ~1 с, два опроса)" />
+                                </div>
+                              )}
                               {e.err && <p className="text-[10.5px] text-coral">{e.err}</p>}
-                              {e.cond && <p className="text-[10.5px] text-teal leading-tight">Обязательное — задание зачтётся ТОЛЬКО когда и это выполнится тоже: {memCondText(e.cond)}.</p>}
+                              {e.cond && <p className="text-[10.5px] text-teal leading-tight">{(e.cond.join ?? 'and') === 'or' ? 'Достаточное (ИЛИ): задание зачтётся, когда выполнится ЭТО или любое предыдущее условие' : 'Обязательное (И): задание зачтётся ТОЛЬКО когда и это выполнится тоже'}: {memCondText(e.cond)}.</p>}
                             </div>
                           ))}
                           <div className="flex items-center gap-2 flex-wrap">
-                            <GhostBtn small onClick={() => { setFCondX([...fCondX, { cond: null, raw: '', err: '' }]); sfx.hover(); }} title="Добавить ещё одно ОБЯЗАТЕЛЬНОЕ условие победы (логическое И)">+ Условие победы</GhostBtn>
-                            <span className="text-[10px] text-faint">сколько нужно — столько добавляйте; зачёт = основной код И все «условия победы»</span>
+                            <GhostBtn small onClick={() => { setFCondX([...fCondX, { cond: null, raw: '', err: '' }]); sfx.hover(); }} title="Добавить ещё одно условие победы — переключатель И/ИЛИ у каждого (по умолчанию И)">+ Условие победы</GhostBtn>
+                            <GhostBtn small onClick={() => { setFCondX([...fCondX, { cond: { a: 0x200, t: 'u8', op: 'oam', v: 0, holdSec: 0 }, raw: formatCond({ a: 0x200, t: 'u8', op: 'oam', v: 0, holdSec: 0 }), err: '' }]); sfx.hover(); }} title="Добавить условие «СПРАЙТ НА ЭКРАНЕ» (OAM NES): тайл виден на экране — победа. Адрес OAM-таблицы и номер тайла находит сканер «👾 Спрайты» в CodeSearch (после вставки поправьте поля ниже)">+ Спрайт на экране (OAM)</GhostBtn>
+                            <span className="text-[10px] text-faint">цепочка: (основной код И/ИЛИ усл.1) И/ИЛИ усл.2 … — переключатель у каждого условия; «запомнить» держит выполненное до конца задания</span>
                           </div>
                         </div>
                       </div>
@@ -1376,9 +1412,9 @@ export default function TaskEditor() {
                             placeholder="RPC1:001AB2C8:u8:le:0"
                             value={codeFailIn}
                             onChange={(e) => { setCodeFailIn(e.target.value); setCodeFailErr(''); }}
-                            onKeyDown={(e) => { if (e.key === 'Enter') { const c = parseCond(codeFailIn); if (c) { setFCondFail(c); sfx.hover(); } else setCodeFailErr('Не разобрать — нужен код вида RPC1:001AB2C8:u8:eq:3'); } }}
+                            onKeyDown={(e) => { if (e.key === 'Enter') { const c = parseCond(codeFailIn); if (c) { setFCondFail({ ...c, latch: fCondFail?.latch }); sfx.hover(); } else setCodeFailErr('Не разобрать — нужен код вида RPC1:001AB2C8:u8:eq:3'); } }}
                           />
-                          <GhostBtn small onClick={() => { const c = parseCond(codeFailIn); if (c) { setFCondFail(c); setCodeFailErr(''); sfx.hover(); } else setCodeFailErr('Не разобрать — нужен код вида RPC1:001AB2C8:u8:eq:3'); }} title="Разобрать код условия">Разобрать</GhostBtn>
+                          <GhostBtn small onClick={() => { const c = parseCond(codeFailIn); if (c) { setFCondFail({ ...c, latch: fCondFail?.latch }); setCodeFailErr(''); sfx.hover(); } else setCodeFailErr('Не разобрать — нужен код вида RPC1:001AB2C8:u8:eq:3'); }} title="Разобрать код условия (галочка «запомнить выполнение» сохраняется)">Разобрать</GhostBtn>
                           {fCondFail && <GhostBtn small onClick={() => { setFCondFail(null); setCodeFailIn(''); }} title="Убрать поражение по коду">{Ic.cross(11)}</GhostBtn>}
                         </div>
                         {codeFailErr && <p className="text-[10.5px] text-coral">{codeFailErr}</p>}
@@ -1405,6 +1441,11 @@ export default function TaskEditor() {
                                 {fCondFail.then ? '− Двухфазное' : '+ Двухфазное (было → стало)'}
                               </GhostBtn>
                               <span className="text-[10px] text-faint">стандарт ретро-ачивок: СНАЧАЛА «было», ПОТОМ «стало»</span>
+                              {/* v0.198: ЗАПОМНИТЬ ВЫПОЛНЕНИЕ (латч) — у поражения важно для цепочек И:
+                                  «событие А случилось в один момент, Б в другой» — оба запомнятся */}
+                              <label className="flex items-center gap-1 tick-label text-[10px] text-faint cursor-pointer" title="ЗАПОМНИТЬ выполнение: однажды выполнившись (продержавшись нужные секунды), условие поражения считается выполненным ДО КОНЦА задания, даже если значение потом изменилось. Сброс — при перезапуске задания или ядра">
+                                <input type="checkbox" checked={!!fCondFail.latch} onChange={(e) => setFCondFail({ ...fCondFail, latch: e.target.checked })} /> запомнить выполнение
+                              </label>
                             </div>
                             {fCondFail.then && (
                               <div className="space-y-1.5 border-2 border-[rgba(255,93,115,0.45)] px-2 py-2">
@@ -1433,32 +1474,62 @@ export default function TaskEditor() {
                             <p className="text-[10px] text-faint leading-tight">Поражение приоритетнее зачёта: если оба условия совпали разом — задание провалено. Адрес привязан к ЭТОМУ файлу рома — другой дамп может не совпасть.</p>
                           </div>
                         )}
-                        {/* v0.197: ДОПОЛНИТЕЛЬНЫЕ УСЛОВИЯ ПОРАЖЕНИЯ — кнопка «+ Условие поражения».
-                           Сработает ЛЮБОЕ из них (логическое ИЛИ вместе с основным кодом) — так
-                           ставят запреты: «взял лечилку», «убил нужного персонажа», «вышел за карту» —
-                           каждое отдельным условием поражения. */}
+                        {/* v0.197/v0.198: ДОПОЛНИТЕЛЬНЫЕ УСЛОВИЯ ПОРАЖЕНИЯ — «+ Условие поражения» / «+ Спрайт (OAM)».
+                            ЦЕПОЧКА слева направо: основной код «И/ИЛИ» усл.1 «И/ИЛИ» усл.2 …
+                            (по умолчанию ИЛИ — любое срабатывает и проваливает задание; переключатель
+                            ставит И — «обе пакости случились»); «запомнить» — латч: однажды
+                            выполнившись, условие держится до конца задания. */}
                         <div className="space-y-1.5 pt-1 border-t border-[rgba(255,93,115,0.25)]">
                           {fCondFailX.map((e, i) => (
                             <div key={i} className="space-y-1 border border-[rgba(255,93,115,0.35)] px-2 py-1.5">
                               <div className="flex items-center gap-1.5 flex-wrap">
                                 <span className="text-[10px] font-pixel text-coral uppercase shrink-0">условие поражения #{i + 1}</span>
+                                {i > 0 || !!fCondFail ? (
+                                  <GhostBtn small
+                                    onClick={() => setFCondFailX(fCondFailX.map((x, j) => (j === i && x.cond ? { ...x, cond: { ...x.cond, join: ((x.cond.join ?? 'or') === 'and' ? 'or' : 'and') as 'and' | 'or' } } : x)))}
+                                    title="Как соединять С ПРЕДЫДУЩИМ результатом цепочки: ИЛИ — провалит задание уже это условие (любое из); И — провал только когда случатся И предыдущие, И это. У первого условия при пустом «Поражении по коду» переключатель не действует (оно начинает цепочку)"
+                                  >
+                                    {(e.cond?.join ?? 'or') === 'or' ? 'ИЛИ' : 'И'}
+                                  </GhostBtn>
+                                ) : null}
                                 <input
                                   className="field-in flex-1 min-w-[160px] px-2 py-1 text-[11px] font-mono"
                                   placeholder="RPC1:001AB2C8:u8:gt:0"
                                   value={e.raw}
                                   onChange={(ev) => setFCondFailX(fCondFailX.map((x, j) => (j === i ? { ...x, raw: ev.target.value, err: '' } : x)))}
-                                  onKeyDown={(ev) => { if (ev.key === 'Enter') { const c = parseCond(e.raw); setFCondFailX(fCondFailX.map((x, j) => (j === i ? { ...x, cond: c, err: c ? '' : 'Не разобрать — нужен код вида RPC1:001AB2C8:u8:eq:3' } : x))); } }}
+                                  onKeyDown={(ev) => { if (ev.key === 'Enter') { const c = parseCond(e.raw); setFCondFailX(fCondFailX.map((x, j) => (j === i ? { ...x, cond: c ? { ...c, join: e.cond?.join, latch: e.cond?.latch } : c, err: c ? '' : 'Не разобрать — нужен код вида RPC1:001AB2C8:u8:eq:3' } : x))); } }}
                                 />
-                                <GhostBtn small onClick={() => { const c = parseCond(e.raw); setFCondFailX(fCondFailX.map((x, j) => (j === i ? { ...x, cond: c, err: c ? '' : 'Не разобрать — нужен код вида RPC1:001AB2C8:u8:eq:3' } : x))); if (c) sfx.hover(); }} title="Разобрать код условия">Разобрать</GhostBtn>
+                                <GhostBtn small onClick={() => { const c = parseCond(e.raw); setFCondFailX(fCondFailX.map((x, j) => (j === i ? { ...x, cond: c ? { ...c, join: e.cond?.join, latch: e.cond?.latch } : c, err: c ? '' : 'Не разобрать — нужен код вида RPC1:001AB2C8:u8:eq:3' } : x))); if (c) sfx.hover(); }} title="Разобрать код условия (переключатель И/ИЛИ и галочка «запомнить» сохраняются)">Разобрать</GhostBtn>
+                                <label className="flex items-center gap-1 tick-label text-[10px] text-faint cursor-pointer" title="ЗАПОМНИТЬ выполнение этого условия: однажды выполнившись — считается до конца задания (сброс при перезапуске задания)">
+                                  <input type="checkbox" checked={!!e.cond?.latch} onChange={(ev) => setFCondFailX(fCondFailX.map((x, j) => (j === i && x.cond ? { ...x, cond: { ...x.cond, latch: ev.target.checked } } : x)))} /> запомнить
+                                </label>
                                 <GhostBtn small onClick={() => setFCondFailX(fCondFailX.filter((_, j) => j !== i))} title="Убрать это условие поражения">{Ic.cross(11)}</GhostBtn>
                               </div>
+                              {/* v0.198: у спрайтового условия (op 'oam') — свои поля: страница/тайл/сколько секунд виден */}
+                              {e.cond?.op === 'oam' && (
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="text-[10px] text-faint font-pixel">👾 OAM-страница:</span>
+                                  <input className="field-in w-24 px-1.5 py-0.5 text-[11px] font-mono" value={hex8(e.cond.a)}
+                                    onChange={(ev) => { const n = parseHex(ev.target.value); if (n !== null) setFCondFailX(fCondFailX.map((x, j) => (j === i && x.cond ? { ...x, cond: { ...x.cond, a: n }, raw: formatCond({ ...x.cond, a: n }) } : x))); }}
+                                    title="Начало OAM-таблицы (64 спрайта × 4 байта) В ПАМЯТИ ЯДРА — его находит сканер «👾 Спрайты» в CodeSearch" />
+                                  <span className="text-[10px] text-faint">тайл:</span>
+                                  <input type="number" min={0} max={255} className="field-in w-16 px-1.5 py-0.5 text-[11px]" value={String(e.cond.v)}
+                                    onChange={(ev) => { const n = Math.max(0, Math.min(255, Math.floor(Number(ev.target.value) || 0))); setFCondFailX(fCondFailX.map((x, j) => (j === i && x.cond ? { ...x, cond: { ...x.cond, v: n }, raw: formatCond({ ...x.cond, v: n }) } : x))); }}
+                                    title="Номер тайла спрайта (0–255) — из списка сканера «👾 Спрайты»" />
+                                  <span className="text-[10px] text-faint">виден подряд, с:</span>
+                                  <input type="number" min={0} max={60} className="field-in w-14 px-1.5 py-0.5 text-[11px]" value={String(e.cond.holdSec ?? 0)}
+                                    onChange={(ev) => { const n = Math.max(0, Math.min(60, Math.round(Number(ev.target.value) || 0))); setFCondFailX(fCondFailX.map((x, j) => (j === i && x.cond ? { ...x, cond: { ...x.cond, holdSec: n }, raw: formatCond({ ...x.cond, holdSec: n }) } : x))); }}
+                                    title="Сколько секунд тайл должен быть на экране подряд (0 = ~1 с, два опроса)" />
+                                </div>
+                              )}
                               {e.err && <p className="text-[10.5px] text-coral">{e.err}</p>}
-                              {e.cond && <p className="text-[10.5px] text-coral leading-tight">Запрет — задание ПРОВАЛИТСЯ, как только это выполнится: {memCondText(e.cond)}.</p>}
+                              {e.cond && <p className="text-[10.5px] text-coral leading-tight">{(e.cond.join ?? 'or') === 'and' ? 'Обязательное для провала (И): задание ПРОВАЛИТСЯ, только когда случатся и предыдущие условия, и это' : 'Запрет (ИЛИ) — задание ПРОВАЛИТСЯ, как только это выполнится'}: {memCondText(e.cond)}.</p>}
                             </div>
                           ))}
                           <div className="flex items-center gap-2 flex-wrap">
-                            <GhostBtn small onClick={() => { setFCondFailX([...fCondFailX, { cond: null, raw: '', err: '' }]); sfx.hover(); }} title="Добавить ещё одно условие поражения (сработает ЛЮБОЕ — ИЛИ)">+ Условие поражения</GhostBtn>
-                            <span className="text-[10px] text-faint">сколько запретов — столько добавляйте; провал = основной код ИЛИ любое «условие поражения»</span>
+                            <GhostBtn small onClick={() => { setFCondFailX([...fCondFailX, { cond: null, raw: '', err: '' }]); sfx.hover(); }} title="Добавить ещё одно условие поражения — переключатель И/ИЛИ у каждого (по умолчанию ИЛИ: любое срабатывает)">+ Условие поражения</GhostBtn>
+                            <GhostBtn small onClick={() => { setFCondFailX([...fCondFailX, { cond: { a: 0x200, t: 'u8', op: 'oam', v: 0, holdSec: 0 }, raw: formatCond({ a: 0x200, t: 'u8', op: 'oam', v: 0, holdSec: 0 }), err: '' }]); sfx.hover(); }} title="Добавить условие «СПРАЙТ НА ЭКРАНЕ» (OAM NES): тайл виден на экране — провал. Адрес OAM-таблицы и номер тайла находит сканер «👾 Спрайты» в CodeSearch (после вставки поправьте поля ниже)">+ Спрайт на экране (OAM)</GhostBtn>
+                            <span className="text-[10px] text-faint">цепочка: (основной код И/ИЛИ усл.1) И/ИЛИ усл.2 … — переключатель у каждого; «запомнить» держит случившееся до конца задания</span>
                           </div>
                         </div>
                       </div>

@@ -10,7 +10,7 @@ import { cartImgSrcOf } from '../cartridge'; // v0.144: обложка/фото 
 import { frendyConsoleImgOfRegion, frendyConsoleImg } from '../consoleAssets'; // v0.144/145: фото приставок (Dendy/Famicom/NES)
 import SegaBox, { emuBootStamp, type SegaApi } from '../SegaBox';
 import { ensureTaskRom, yaCachedName } from '../yandexRoms';
-import { isFloatT, opOk, readAt } from '../memcode';
+import { isFloatT, oamHit, opOk, readAt } from '../memcode';
 import KeyBinder from '../KeyBinder';
 import {
   loadEmuPrefs, PREFS_EVENT, codeToEjsKey, listGamepads, collectPadButtons,
@@ -705,8 +705,13 @@ export default function GameScreen() {
   const xTask = chPlaying ? task : qJobOn ? myQTask : rJobOn ? myRubgTask : undefined;
   const codeXRef = useRef<{ w: MemCond[]; f: MemCond[] }>({ w: [], f: [] });
   codeXRef.current = { w: xTask?.codeWinExtra ?? [], f: xTask?.codeFailExtra ?? [] };
-  const extraWinStRef = useRef<{ armed: boolean; streak: number }[]>([]); // арминг/счётчик ПОДРЯД каждого доп. условия победы
-  const extraFailStRef = useRef<{ armed: boolean; streak: number }[]>([]); // то же у доп. условий поражения
+  const extraWinStRef = useRef<{ armed: boolean; streak: number; latched: boolean }[]>([]); // арминг/счётчик/латч каждого доп. условия победы
+  const extraFailStRef = useRef<{ armed: boolean; streak: number; latched: boolean }[]>([]); // то же у доп. условий поражения
+  /* v0.198: ЛАТЧ ОСНОВНОГО УСЛОВИЯ («запомнить выполнение») — однажды устоявшись,
+     основное условие считается выполненным до конца задания, даже если значение ушло;
+     сброс — новый key (перезапуск задания) и перезапуск ядра (emuBootStamp) */
+  const winMainLatchRef = useRef(false);
+  const failMainLatchRef = useRef(false);
   useEffect(() => {
     if (!activeCode && !activeFail && !codeXRef.current.w.length && !codeXRef.current.f.length) return;
     /* v0.189 ГРАЖДАНСКАЯ ОБОРОНА ОТ МГНОВЕННОГО ПРОВАЛА НА ЗАГРУЗКЕ СОХРАНЕНИЯ (заказчик:
@@ -728,6 +733,8 @@ export default function GameScreen() {
     failArmRef.current = false;
     winStreakRef.current = 0;
     winArmedRef.current = false;
+    winMainLatchRef.current = false; // v0.198: латч «запомнить» — с чистого листа
+    failMainLatchRef.current = false;
     extraWinStRef.current = []; // v0.197: арминг/счётчики доп. условий — с чистого листа
     extraFailStRef.current = [];
     const key = ch
@@ -749,6 +756,8 @@ export default function GameScreen() {
           failArmRef.current = false;
           winStreakRef.current = 0;
           winArmedRef.current = false;
+          winMainLatchRef.current = false; // v0.198
+          failMainLatchRef.current = false;
           extraWinStRef.current = []; // v0.197
           extraFailStRef.current = [];
         }
@@ -767,96 +776,131 @@ export default function GameScreen() {
            двухфазное «было → стало», удержание holdSec, у победы арминг «== 0» от «было > 0». */
         const xw = codeXRef.current.w;
         const xf = codeXRef.current.f;
-        if (extraWinStRef.current.length !== xw.length) extraWinStRef.current = xw.map(() => ({ armed: false, streak: 0 }));
-        if (extraFailStRef.current.length !== xf.length) extraFailStRef.current = xf.map(() => ({ armed: false, streak: 0 }));
-        const evalExtra = (c: MemCond, st: { armed: boolean; streak: number }, zeroArm: boolean): boolean => {
-          const curX = readAt(heap, c.a, c.t);
-          if (curX === null) return false;
-          const twoPhaseX = !!c.then;
-          const zeroWinX = zeroArm && !twoPhaseX && c.op === 'eq' && c.v === 0;
+        if (extraWinStRef.current.length !== xw.length) extraWinStRef.current = xw.map(() => ({ armed: false, streak: 0, latched: false }));
+        if (extraFailStRef.current.length !== xf.length) extraFailStRef.current = xf.map(() => ({ armed: false, streak: 0, latched: false }));
+        /* ---------- v0.198: ЦЕПОЧКА УСЛОВИЙ (И/ИЛИ) + ЛАТЧ «ЗАПОМНИТЬ» + СПРАЙТЫ (op 'oam') ----------
+           Каждое доп. условие оценивается КАЖДЫЙ опрос (латч «запомнить» обязан работать
+           независимо от соседей — никаких коротких замыканий), затем условия собираются
+           в ЦЕПОЧКУ слева направо: основной код «join» усл.1 «join» усл.2 … (join — И
+           или ИЛИ, переключатель в редакторе заданий). Нет поля join — дефолт 0.197:
+           у ПОБЕДЫ «И», у ПОРАЖЕНИЯ «ИЛИ» — старые задания работают ровно как были.
+           ЛАТЧ «запомнить выполнение»: однажды устоявшись (свой стрик ≥ need), условие
+           считается выполненным ДО КОНЦА задания, даже если значение потом ушло
+           («спрайт мелькнул» — засчитано навсегда); сброс — перезапуск задания (новый
+           key) и перезапуск ядра (emuBootStamp). ДЕРЖАТЬ N с — теперь и у однофазных
+           условий (спрайт виден N с подряд). op 'oam' — «спрайт на экране»: OAM-таблица
+           NES по адресу c.a, тайл c.v виден (Y ≤ 0xDF) — см. oamHit. */
+        const evalExtra = (c: MemCond, st: { armed: boolean; streak: number; latched: boolean }, zeroArm: boolean): boolean => {
           let hitX = false;
-          if (twoPhaseX) {
-            if (opOk(curX, c.op, c.v, isFloatT(c.t))) st.armed = true; // фаза 1 «БЫЛО»
-            const curX2 = readAt(heap, c.then!.a, c.then!.t);
-            hitX = st.armed && curX2 !== null && opOk(curX2, c.then!.op, c.then!.v, isFloatT(c.then!.t)); // фаза 2 «СТАЛО»
+          if (c.op === 'oam') {
+            hitX = oamHit(heap, c.a, c.v);
           } else {
-            if (zeroWinX && curX > 0) st.armed = true;
-            hitX = opOk(curX, c.op, c.v, isFloatT(c.t)) && (!zeroWinX || st.armed);
+            const curX = readAt(heap, c.a, c.t);
+            if (curX !== null) {
+              const twoPhaseX = !!c.then;
+              const zeroWinX = zeroArm && !twoPhaseX && c.op === 'eq' && c.v === 0;
+              if (twoPhaseX) {
+                if (opOk(curX, c.op, c.v, isFloatT(c.t))) st.armed = true; // фаза 1 «БЫЛО»
+                const curX2 = readAt(heap, c.then!.a, c.then!.t);
+                hitX = st.armed && curX2 !== null && opOk(curX2, c.then!.op, c.then!.v, isFloatT(c.then!.t)); // фаза 2 «СТАЛО»
+              } else {
+                if (zeroWinX && curX > 0) st.armed = true;
+                hitX = opOk(curX, c.op, c.v, isFloatT(c.t)) && (!zeroWinX || st.armed);
+              }
+            }
           }
-          const needX = twoPhaseX && (c.holdSec ?? 0) > 0 ? Math.max(2, Math.ceil(((c.holdSec ?? 0) * 1000) / 500)) : 2;
-          if (hitX) { st.streak += 1; return st.streak >= needX; }
+          const needX = (c.holdSec ?? 0) > 0 ? Math.max(2, Math.ceil(((c.holdSec ?? 0) * 1000) / 500)) : 2;
+          if (hitX) {
+            st.streak += 1;
+            if (st.streak >= needX) {
+              if (c.latch) st.latched = true; // ЗАПОМНИТЬ: до конца задания
+              return true;
+            }
+            return false;
+          }
           st.streak = 0;
           return false;
         };
-        let allWinX = true;
-        let anyFailX = false;
+        /* цепочка: acc0 — состояние основного кода (null = основного кода нет: тогда
+           ПЕРВОЕ доп. условие начинает цепочку, его join не важен); defJoin — дефолт 0.197 */
+        const foldX = (conds: MemCond[], sts: { armed: boolean; streak: number; latched: boolean }[], settled: boolean[], acc0: boolean | null, defJoin: 'and' | 'or'): boolean => {
+          let acc = acc0;
+          for (let i = 0; i < conds.length; i++) {
+            const e = sts[i].latched || settled[i];
+            if (acc === null) acc = e;
+            else acc = ((conds[i].join ?? defJoin) === 'or') ? (acc || e) : (acc && e);
+          }
+          return acc === null ? false : acc;
+        };
+        const fireFail = () => {
+          codeFailFiredRef.current = key;
+          failStreakRef.current = 0;
+          if (chCodeF && ch) dispatch({ t: 'reloadSave', id: me, byCode: true });
+          else if (qCodeF && myQJob) { sfx.shock(); dispatch({ t: 'qJobDone', id: me, cellIdx: myQJob.cellIdx, win: false, byCode: true }); } // v0.192: проигрыш = разряд тока
+          else if (rCodeF && myJob) { sfx.shock(); dispatch({ t: 'rubgJobDone', id: me, cellIdx: myJob.cellIdx, win: false, byCode: true }); }
+          else if (qJobOn && myQJob) { sfx.shock(); dispatch({ t: 'qJobDone', id: me, cellIdx: myQJob.cellIdx, win: false, byCode: true }); } // v0.197: провал по доп. условию
+          else if (rJobOn && myJob) { sfx.shock(); dispatch({ t: 'rubgJobDone', id: me, cellIdx: myJob.cellIdx, win: false, byCode: true }); }
+          else if (chPlaying && ch) dispatch({ t: 'reloadSave', id: me, byCode: true });
+        };
+        const fireWin = () => {
+          codeFiredRef.current = key;
+          winStreakRef.current = 0;
+          if (chCode && ch) dispatch({ t: 'declareDone', id: me, byCode: true });
+          else if (qCode && myQJob) dispatch({ t: 'qJobDone', id: me, cellIdx: myQJob.cellIdx, win: true, byCode: true });
+          else if (rCode && myJob) dispatch({ t: 'rubgJobDone', id: me, cellIdx: myJob.cellIdx, win: true, byCode: true });
+          else if (qJobOn && myQJob) dispatch({ t: 'qJobDone', id: me, cellIdx: myQJob.cellIdx, win: true, byCode: true }); // v0.197: зачёт по доп. условиям
+          else if (rJobOn && myJob) dispatch({ t: 'rubgJobDone', id: me, cellIdx: myJob.cellIdx, win: true, byCode: true });
+          else if (chPlaying && ch) dispatch({ t: 'declareDone', id: me, byCode: true });
+        };
+        const winXSettled: boolean[] = new Array(xw.length).fill(false);
+        const failXSettled: boolean[] = new Array(xf.length).fill(false);
         if (Date.now() - emuBootStamp.ts >= 2500) {
-          allWinX = xw.every((c, i) => evalExtra(c, extraWinStRef.current[i], true));
-          anyFailX = xf.some((c, i) => evalExtra(c, extraFailStRef.current[i], false));
+          /* все условия — каждый опрос (латч не зависит от соседей) */
+          for (let i = 0; i < xw.length; i++) winXSettled[i] = evalExtra(xw[i], extraWinStRef.current[i], true);
+          for (let i = 0; i < xf.length; i++) failXSettled[i] = evalExtra(xf[i], extraFailStRef.current[i], false);
         }
-        /* ПОРАЖЕНИЕ проверяем ПЕРВЫМ: если оба условия совпали разом — игрок проиграл */
+        /* ПОРАЖЕНИЕ проверяем ПЕРВЫМ: если победа и провал сошлись разом — игрок проиграл */
         if ((activeFail || xf.length) && codeFailFiredRef.current !== key && Date.now() - emuBootStamp.ts >= 2500) {
+          let failMainOK: boolean | null = null;
           if (activeFail) {
-            const curF = readAt(heap, activeFail.a, activeFail.t);
-            /* v0.195: ДВУХФАЗНОЕ ПОРАЖЕНИЕ «БЫЛО → СТАЛО» (как у победы): фаза 1 армирует,
-               фаза 2 триггерит ТОЛЬКО после арминга; holdSec — сколько секунд «стало» должно
-               держаться. Однофазные условия работают как раньше. */
+            const needF = (activeFail.holdSec ?? 0) > 0 ? Math.max(2, Math.ceil(((activeFail.holdSec ?? 0) * 1000) / 500)) : 2;
             let failHit = false;
-            if (curF !== null) {
-              if (activeFail.then) {
-                if (opOk(curF, activeFail.op, activeFail.v, isFloatT(activeFail.t))) failArmRef.current = true;
-                const curF2 = readAt(heap, activeFail.then.a, activeFail.then.t);
-                failHit = failArmRef.current && curF2 !== null && opOk(curF2, activeFail.then.op, activeFail.then.v, isFloatT(activeFail.then.t));
-              } else {
-                failHit = opOk(curF, activeFail.op, activeFail.v, isFloatT(activeFail.t));
+            if (activeFail.op === 'oam') {
+              failHit = oamHit(heap, activeFail.a, activeFail.v); // «спрайт на экране» = провал
+            } else {
+              const curF = readAt(heap, activeFail.a, activeFail.t);
+              /* v0.195: ДВУХФАЗНОЕ ПОРАЖЕНИЕ «БЫЛО → СТАЛО» (как у победы): фаза 1 армирует,
+                 фаза 2 триггерит ТОЛЬКО после арминга; holdSec — сколько секунд «стало» должно
+                 держаться. Однофазные условия работают как раньше. */
+              if (curF !== null) {
+                if (activeFail.then) {
+                  if (opOk(curF, activeFail.op, activeFail.v, isFloatT(activeFail.t))) failArmRef.current = true;
+                  const curF2 = readAt(heap, activeFail.then.a, activeFail.then.t);
+                  failHit = failArmRef.current && curF2 !== null && opOk(curF2, activeFail.then.op, activeFail.then.v, isFloatT(activeFail.then.t));
+                } else {
+                  failHit = opOk(curF, activeFail.op, activeFail.v, isFloatT(activeFail.t));
+                }
               }
             }
             if (failHit) {
               failStreakRef.current += 1;
-              const needF = activeFail.then && (activeFail.holdSec ?? 0) > 0 ? Math.max(2, Math.ceil(((activeFail.holdSec ?? 0) * 1000) / 500)) : 2;
-              if (failStreakRef.current >= needF) {
-                codeFailFiredRef.current = key;
-                failStreakRef.current = 0;
-                if (chCodeF && ch) dispatch({ t: 'reloadSave', id: me, byCode: true });
-                else if (qCodeF && myQJob) { sfx.shock(); dispatch({ t: 'qJobDone', id: me, cellIdx: myQJob.cellIdx, win: false, byCode: true }); } // v0.192: проигрыш = разряд тока
-                else if (rCodeF && myJob) { sfx.shock(); dispatch({ t: 'rubgJobDone', id: me, cellIdx: myJob.cellIdx, win: false, byCode: true }); }
-                else if (qJobOn && myQJob) { sfx.shock(); dispatch({ t: 'qJobDone', id: me, cellIdx: myQJob.cellIdx, win: false, byCode: true }); } // v0.197: провал по доп. условию
-                else if (rJobOn && myJob) { sfx.shock(); dispatch({ t: 'rubgJobDone', id: me, cellIdx: myJob.cellIdx, win: false, byCode: true }); }
-                else if (chPlaying && ch) dispatch({ t: 'reloadSave', id: me, byCode: true });
-                return;
-              }
-            } else failStreakRef.current = 0;
+              if (failStreakRef.current >= needF && activeFail.latch) failMainLatchRef.current = true; // v0.198: ЗАПОМНИТЬ
+            } else if (!(activeFail.latch && failMainLatchRef.current)) {
+              failStreakRef.current = 0;
+            }
+            failMainOK = (activeFail.latch && failMainLatchRef.current) || failStreakRef.current >= needF;
           }
-          /* v0.197: ЛЮБОЕ доп. условие поражения устоялось — провал (основной код не нужен) */
-          if (anyFailX) {
-            codeFailFiredRef.current = key;
-            failStreakRef.current = 0;
-            if (chCodeF && ch) dispatch({ t: 'reloadSave', id: me, byCode: true });
-            else if (qCodeF && myQJob) { sfx.shock(); dispatch({ t: 'qJobDone', id: me, cellIdx: myQJob.cellIdx, win: false, byCode: true }); }
-            else if (rCodeF && myJob) { sfx.shock(); dispatch({ t: 'rubgJobDone', id: me, cellIdx: myJob.cellIdx, win: false, byCode: true }); }
-            else if (qJobOn && myQJob) { sfx.shock(); dispatch({ t: 'qJobDone', id: me, cellIdx: myQJob.cellIdx, win: false, byCode: true }); }
-            else if (rJobOn && myJob) { sfx.shock(); dispatch({ t: 'rubgJobDone', id: me, cellIdx: myJob.cellIdx, win: false, byCode: true }); }
-            else if (chPlaying && ch) dispatch({ t: 'reloadSave', id: me, byCode: true });
-            return;
-          }
+          if (foldX(xf, extraFailStRef.current, failXSettled, failMainOK, 'or')) { fireFail(); return; }
         }
         if (!activeCode) {
-          /* v0.197: зачёт ТОЛЬКО дополнительными условиями (основного кода нет) —
-             победа, когда ВСЕ «условия победы» устоялись одновременно */
-          if (xw.length && allWinX && codeFiredRef.current !== key) {
-            codeFiredRef.current = key;
-            if (qJobOn && myQJob) dispatch({ t: 'qJobDone', id: me, cellIdx: myQJob.cellIdx, win: true, byCode: true });
-            else if (rJobOn && myJob) dispatch({ t: 'rubgJobDone', id: me, cellIdx: myJob.cellIdx, win: true, byCode: true });
-            else if (chPlaying && ch) dispatch({ t: 'declareDone', id: me, byCode: true });
-          }
+          /* v0.197/198: зачёт ТОЛЬКО дополнительными условиями — цепочка от пустого основания */
+          if (foldX(xw, extraWinStRef.current, winXSettled, null, 'and') && codeFiredRef.current !== key) fireWin();
           return;
         }
         /* v0.193: победа по коду ждёт ЗАГРУЗКУ СОХРАНЕНИЯ: те же 2.5 с после старта ядра +
            ДВА опроса подряд (по 500 мс). Честную победу задерживает максимум на ~1 с после
            грейса; мусорный байт свежей памяти больше не выигрывает задание. */
         if (Date.now() - emuBootStamp.ts < 2500) return;
-        const cur = readAt(heap, activeCode.a, activeCode.t);
-        if (cur === null) return;
         /* v0.194: ПОБЕДА «ЗНАЧЕНИЕ == 0» ТРЕБУЕТ, ЧТОБЫ ЗНАЧЕНИЕ ПОБЫВАЛО > 0 (заказчик:
            «сделал код на победу, когда HP главного босса будет 0 — игра при запуске задания
            сразу засчитывает победу; может, если босса ещё нет, то и HP у него 0?»). Именно
@@ -872,33 +916,35 @@ export default function GameScreen() {
            «сколько должно секунд продержаться»). Когда задана фаза 2 (then), авто-арминг
            «== 0» не нужен — армингом служит ФАЗА 1 «БЫЛО» (например «HP босса > 0»), а
            победа засчитывается, когда ПОСЛЕ неё выполняется фаза 2 «СТАЛО» (например
-           «HP == 0») и продержалась holdSec секунд (0/не задано — обычные два опроса ≈ 1 с). */
+           «HP == 0») и продержалась holdSec секунд (0/не задано — обычные два опроса ≈ 1 с).
+           v0.198: op 'oam' — «спрайт на экране»: в OAM-таблице NES по адресу a есть видимый
+           спрайт с тайлом v (финальный спрайт появился — победа). */
         const twoPhase = !!activeCode.then;
         const zeroWin = !twoPhase && activeCode.op === 'eq' && activeCode.v === 0;
         let winHit = false;
-        if (twoPhase) {
-          if (opOk(cur, activeCode.op, activeCode.v, isFloatT(activeCode.t))) winArmedRef.current = true; // фаза 1 «БЫЛО»
-          const cur2 = readAt(heap, activeCode.then!.a, activeCode.then!.t);
-          winHit = winArmedRef.current && cur2 !== null && opOk(cur2, activeCode.then!.op, activeCode.then!.v, isFloatT(activeCode.then!.t)); // фаза 2 «СТАЛО»
+        if (activeCode.op === 'oam') {
+          winHit = oamHit(heap, activeCode.a, activeCode.v);
         } else {
-          if (zeroWin && cur > 0) winArmedRef.current = true;
-          winHit = opOk(cur, activeCode.op, activeCode.v, isFloatT(activeCode.t)) && (!zeroWin || winArmedRef.current);
-        }
-        if (winHit && codeFiredRef.current !== key) {
-          winStreakRef.current += 1;
-          const needW = twoPhase && (activeCode.holdSec ?? 0) > 0 ? Math.max(2, Math.ceil(((activeCode.holdSec ?? 0) * 1000) / 500)) : 2;
-          /* v0.197: + allWinX — зачёт только когда и ВСЕ доп. условия победы устоялись */
-          if (winStreakRef.current >= needW && allWinX) {
-            codeFiredRef.current = key;
-            winStreakRef.current = 0;
-            if (chCode && ch) dispatch({ t: 'declareDone', id: me, byCode: true });
-            else if (qCode && myQJob) dispatch({ t: 'qJobDone', id: me, cellIdx: myQJob.cellIdx, win: true, byCode: true });
-            else if (rCode && myJob) dispatch({ t: 'rubgJobDone', id: me, cellIdx: myJob.cellIdx, win: true, byCode: true });
-            else if (qJobOn && myQJob) dispatch({ t: 'qJobDone', id: me, cellIdx: myQJob.cellIdx, win: true, byCode: true }); // v0.197: зачёт по доп. условиям
-            else if (rJobOn && myJob) dispatch({ t: 'rubgJobDone', id: me, cellIdx: myJob.cellIdx, win: true, byCode: true });
-            else if (chPlaying && ch) dispatch({ t: 'declareDone', id: me, byCode: true });
+          const cur = readAt(heap, activeCode.a, activeCode.t);
+          if (cur === null) return;
+          if (twoPhase) {
+            if (opOk(cur, activeCode.op, activeCode.v, isFloatT(activeCode.t))) winArmedRef.current = true; // фаза 1 «БЫЛО»
+            const cur2 = readAt(heap, activeCode.then!.a, activeCode.then!.t);
+            winHit = winArmedRef.current && cur2 !== null && opOk(cur2, activeCode.then!.op, activeCode.then!.v, isFloatT(activeCode.then!.t)); // фаза 2 «СТАЛО»
+          } else {
+            if (zeroWin && cur > 0) winArmedRef.current = true;
+            winHit = opOk(cur, activeCode.op, activeCode.v, isFloatT(activeCode.t)) && (!zeroWin || winArmedRef.current);
           }
-        } else winStreakRef.current = 0;
+        }
+        const needW = (activeCode.holdSec ?? 0) > 0 ? Math.max(2, Math.ceil(((activeCode.holdSec ?? 0) * 1000) / 500)) : 2;
+        if (winHit) {
+          winStreakRef.current += 1;
+          if (winStreakRef.current >= needW && activeCode.latch) winMainLatchRef.current = true; // v0.198: ЗАПОМНИТЬ
+        } else if (!(activeCode.latch && winMainLatchRef.current)) {
+          winStreakRef.current = 0;
+        }
+        const winMainOK = (activeCode.latch && winMainLatchRef.current) || winStreakRef.current >= needW;
+        if (foldX(xw, extraWinStRef.current, winXSettled, winMainOK, 'and') && codeFiredRef.current !== key) fireWin();
       } catch { /* ядро перезапустилось — попробуем на следующем тике */ }
     }, 500);
     return () => clearInterval(iv);
@@ -3234,6 +3280,17 @@ export default function GameScreen() {
             hiddenTiles = tgF.tiles.map((t2) => t2.id).filter((id) => !visitedTilesRef.current.has(id));
           }
         }
+        /* v0.198: ЗАМОРОЗКА КАДРА ДОСКИ ВО ВРЕМЯ ЗАДАНИЯ (заказчик: кандидат «заморозка кадра
+           доски во время задания» из backlog v0.194): пока окно задания открыто (эмулятор +
+           задание), доска НЕ перерисовывается — канвас держит последний кадр, весь такт
+           главного окна уходит эмулятору, игра в задании идёт заметно плавнее. После
+           закрытия задания доска оживает сама. Опция «Заморозка кадра доски во время
+           задания» в Опциях (по умолчанию ВКЛ). Не замораживаем во время кино-несения
+           боссом/Френди (анимация должна идти). */
+        if (taskWinOpenUiRef.current && (options.freezeBoardInTask ?? true) && !bossDragRef.current) {
+          raf = requestAnimationFrame(loop);
+          return;
+        }
         drawBoard(ctx, m, {
           view: v, width: w, height: h,
           tileById: tileMapRef.current,
@@ -3368,7 +3425,7 @@ export default function GameScreen() {
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [viewMode, peekMap, worldZoom, me, options.showCellNumbers, options.followZoom]);
+  }, [viewMode, peekMap, worldZoom, me, options.showCellNumbers, options.followZoom, options.entityShadows, options.freezeBoardInTask]);
 
   const tileMapRef = useRef(new Map<string, never>());
   useEffect(() => {
