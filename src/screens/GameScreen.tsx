@@ -36,6 +36,7 @@ import TradeWindow from './TradeWindow';
 import { nodeShowsQuests, nodeShowsShop } from '../dialogHubs';
 import { idbGet } from '../db';
 import { sfx } from '../sound';
+import { VERSION } from '../version'; // v0.199: версия в файле медали Френди
 
 /* v0.123 FRENDY: ОЗВУЧКА ФРАЗОЧЕК — mp3 из assets/frendy/*.mp3 (голос Дмитрий, заниженный питч).
    v0.124: сопоставление файлов ЯВНОЕ (по имени) — модуль ../frendyVoice; нет файла — фолбэк на синтез речи. */
@@ -1780,10 +1781,17 @@ export default function GameScreen() {
    Полностью выключить мышь — тумблер «padToggleHint» (F7 / L3) — как раньше. */
   const [taskWinOpenUi, setTaskWinOpenUi] = useState(false);
   const taskWinPrevRef = useRef(false);
+  /* v0.199: ЗАМОРОЗКА КАДРА — можно ли замораживать доску в ЭТОМ окне задания.
+     Заказчик: «в режиме RUBG надо убрать… в RUBG надо краем глаза следить, что кто-то
+     к тебе подходит на фоне, пока ты играешь в задание». Значит заморозка — только для
+     личного QUEST/Френди-задания и классического челленджа на моём ходу; RUBG (myJob)
+     НЕ замораживается никогда. */
+  const taskWinFreezeRef = useRef(false);
   useEffect(() => {
     const open = (myQJob !== undefined && !!myQTask) || myJob !== undefined || (!!ch && myTurn);
     setTaskWinOpenUi(open);
     taskWinOpenUiRef.current = open; // v0.190: зеркало для стража M/Select (эффект поллера вешается один раз)
+    taskWinFreezeRef.current = (myQJob !== undefined && !!myQTask) || (!!ch && myTurn); // v0.199: RUBG — без заморозки
     /* v0.183: окно задания ЗАКРЫЛОСЬ (прошёл / проиграл / «Уйти») — вернуть мышь
        с джойстика, если выключали её МЫ (автоматикой). Игрок включил сам во время
        игры (тумблер сбросил autoOffByUs) или выключил сам — ничего не делаем,
@@ -3286,8 +3294,11 @@ export default function GameScreen() {
            главного окна уходит эмулятору, игра в задании идёт заметно плавнее. После
            закрытия задания доска оживает сама. Опция «Заморозка кадра доски во время
            задания» в Опциях (по умолчанию ВКЛ). Не замораживаем во время кино-несения
-           боссом/Френди (анимация должна идти). */
-        if (taskWinOpenUiRef.current && (options.freezeBoardInTask ?? true) && !bossDragRef.current) {
+           боссом/Френди (анимация должна идти).
+           v0.199: В RUBG ЗАМОРОЗКИ НЕТ (заказчик: «в режиме RUBG надо убрать… надо краем
+           глаза следить, что кто-то к тебе подходит на фоне») — taskWinFreezeRef true
+           только для личного QUEST/Френди-задания и классики на моём ходу. */
+        if (taskWinFreezeRef.current && (options.freezeBoardInTask ?? true) && !bossDragRef.current) {
           raf = requestAnimationFrame(loop);
           return;
         }
@@ -4271,6 +4282,42 @@ export default function GameScreen() {
      у того оно откроется, остальные фишки встанут и будут смотреть. */
 
   const winner = s.winner ? s.players.find((p) => p.id === s.winner) : null;
+  /* v0.199: МЕДАЛЬ ФРЕНДИ → файл для проекта S-файлы (заказчик: «в конце при победе над
+     Френди, там где кнопки в меню/заново — сделать кнопку сохранить медаль Френди. Этот
+     файл должен подойти к другому проекту s-files: медаль нужна для Салли и Молдера»).
+     Формат self-describing JSON «s-files.medal» v1: другой проект прочитает medal/earnedAt/
+     players и покажет медаль; лишние поля игнорирует. Файл скачивается, ничего не отправляется. */
+  const saveFrendyMedal = () => {
+    if (!frendy?.won) { useApp.getState().toast('Медаль даётся только за ПОБЕДУ над Френди', 'err'); return; }
+    const now = new Date();
+    const p2 = (n: number) => String(n).padStart(2, '0');
+    const stamp = `${now.getFullYear()}-${p2(now.getMonth() + 1)}-${p2(now.getDate())}_${p2(now.getHours())}-${p2(now.getMinutes())}-${p2(now.getSeconds())}`;
+    const data = {
+      format: 's-files.medal',
+      version: 1,
+      medal: 'frendy',
+      title: 'Медаль Френди',
+      icon: '🎃',
+      desc: 'За победу над Френди в RETRO CHALLENGE GENERATOR: все микросхемы сожжены в печи, хеллоуин спасён.',
+      earnedAt: now.toISOString(),
+      earnedAtLocal: `${now.getFullYear()}-${p2(now.getMonth() + 1)}-${p2(now.getDate())} ${p2(now.getHours())}:${p2(now.getMinutes())}:${p2(now.getSeconds())}`,
+      game: 'retro-challenge-generator',
+      appVersion: VERSION,
+      mode: 'frendy',
+      map: { name: map?.name ?? '' },
+      stats: { chipsTotal: frendy.total ?? null },
+      winner: winner?.name ?? null,
+      players: s.players.filter((p) => !p.spect).map((p) => ({ name: p.name, color: p.color, isWinner: p.id === winner?.id })),
+    };
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `s-medal-frendy-${stamp}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    useApp.getState().toast('🏅 Медаль Френди сохранена файлом — подсуни его в проект S-файлы (Салли и Молдер получат медаль)', 'ok');
+    sfx.success();
+  };
   /* трансляция: показываем последний кадр до 4 секунд, а пока идёт задание —
      НЕ прячем окно вовсе (кадры пропали — красный квадратик, без затемнений и надписей).
      Пометка LIVE не нужна: внизу только «ТРАНСЛЯЦИЯ» + квадрат (зелёный — кадры идут, красный — ждём). */
@@ -5247,7 +5294,7 @@ export default function GameScreen() {
           /* ЗАДАНИЕ хоста — в ЛЕВОМ УГЛУ, появляется (pop-in). Остальные тоже видят. */
           <div className="absolute top-14 left-3 z-40 pop-in pointer-events-none max-w-[280px]">
             <div className="border-[3px] border-gold/70 bg-[rgba(7,9,18,0.92)] pixel-corners px-3 py-2">
-              <div className="font-display uppercase text-[10px] text-gold tracking-wider">📁 Тайные материалы — задание</div>
+              <div className="font-display uppercase text-[10px] text-gold tracking-wider">📁 S-файлы — задание</div>
               <div className="text-[12px] text-paper leading-snug mt-1">
                 {epi.stage === 'walk' ? (
                   <>Агенты на месте. <b className="text-gold">Молдер</b> направляется к печи…</>
@@ -5503,7 +5550,7 @@ export default function GameScreen() {
                   </p>
                 </>
               )}
-              <div className="flex gap-3 justify-center mt-6">
+              <div className="flex gap-3 justify-center mt-6 flex-wrap">
                 {room.isHost && (
                   <PxBtn
                     color="teal"
@@ -5514,6 +5561,14 @@ export default function GameScreen() {
                   </PxBtn>
                 )}
                 {room.isHost && <GhostBtn onClick={() => void saveSessionSnapshot(`${map.name} · итог`)}>{Ic.save(13)} В архив</GhostBtn>}
+                {/* v0.199: МЕДАЛЬ ФРЕНДИ — файл для проекта S-файлы (заказчик: «при победе над Френди
+                    остается медаль… я в другом чате подсуну этот файл в репозиторий s-files, и сделаю
+                    так, что он будет совместим: медаль нужна для Салли и Молдера») */}
+                {isFrendy && !!frendy?.won && (
+                  <PxBtn color="gold" title="Сохранить МЕДАЛЬ ФРЕНДИ файлом (s-medal-frendy-…json) — положи его в проект S-файлы: Салли и Молдер увидят медаль за победу над Френди" onClick={saveFrendyMedal}>
+                    🏅 Медаль Френди
+                  </PxBtn>
+                )}
                 <PxBtn onClick={() => { st.leaveRoom(); st.setScreen('menu'); }}>{Ic.home(14)} В меню</PxBtn>
               </div>
             </div>

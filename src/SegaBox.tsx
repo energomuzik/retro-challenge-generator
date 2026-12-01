@@ -69,6 +69,10 @@ export interface SegaApi {
    *  ядро пересоздаёт буфер — вызывайте перед каждым использованием.
    *  null — ядро ещё не поднялось (не готово). */
   getHeap: () => Uint8Array | null;
+  /** v0.199 CodeSearch «спрайт на экране»: ХОЛСТ игры (тот же iframe srcDoc — то же
+   *  происхождение, картинка читается). Рисуем его в панель выбора спрайта, чтобы
+   *  кликнуть прямо по спрайту на экране. null — ядро не поднялось. */
+  getCanvas: () => HTMLCanvasElement | null;
 }
 
 function coreFor(ext: string): string {
@@ -396,6 +400,13 @@ export default function SegaBox({
           const emu = w?.EJS_emulator;
           const heap = emu?.gameManager?.Module?.HEAPU8 ?? emu?.Module?.HEAPU8;
           return heap && heap.length > 0 ? heap : null;
+        } catch { return null; }
+      },
+      getCanvas: () => {
+        try {
+          const doc = frameRef.current?.contentDocument;
+          const cv = doc ? doc.querySelector('canvas') : null;
+          return cv && cv.width > 0 ? (cv as HTMLCanvasElement) : null;
         } catch { return null; }
       },
       captureFrame: () =>

@@ -138,6 +138,10 @@ export default function MenuScreen() {
                 <span className="flex-1 min-w-0">
                   <span className={`block font-display uppercase tracking-wide text-[15px] transition-colors ${sel === i ? 'text-paper' : 'text-dim'}`}>
                     {m.label}
+                    {/* v0.199: «Создать челлендж» — приписка beta (заказчик) */}
+                    {m.key === 'challenge' && (
+                      <span className="font-pixel text-[8px] uppercase align-middle ml-2 px-1.5 py-0.5 border border-[#ff8b3f]/70 text-[#ff8b3f] bg-[#ff8b3f]/10">beta</span>
+                    )}
                   </span>
                   <span className="block text-[10.5px] text-faint mt-0.5">{m.desc}</span>
                 </span>

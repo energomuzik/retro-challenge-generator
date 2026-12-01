@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { useApp } from './store';
 import { GhostBtn, Ic, PxBtn } from './ui';
 import { sfx } from './sound';
@@ -101,6 +101,19 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
   const [oamRows, setOamRows] = useState<{ tile: number; n: number; x: number; y: number }[]>([]);
   const [oamPageIn, setOamPageIn] = useState('');
   const oamPageRef = useRef<number | null>(null);
+  /* v0.199: КЛИК ПО СПРАЙТУ — кадр игры рисуется в панель выбора, поверх — прямоугольники
+     спрайтов выбранной OAM-страницы; клик по прямоугольнику = условие «спрайт на экране» */
+  const pickCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [pickHover, setPickHover] = useState<{ i: number; tile: number; x: number; y: number } | null>(null);
+  const pickHoverRef = useRef<number | null>(null);
+  /* ---------- v0.199: СЛЕДИЛКА ЗНАЧЕНИЙ («значение подметить под эмулятор») ----------
+     Отмеченные ⭐ адреса живут отдельным списком и обновляются ВЖИВУЯ (650 мс): выигрывай/
+     проигрывай уровень и смотри, какое значение меняется в момент победы. Можно закрепить
+     под игрой, как стену кода. */
+  const [watch, setWatch] = useState<{ a: number; t: CodeType }[]>([]);
+  const [watchVals, setWatchVals] = useState<Record<number, number | null>>({});
+  const [watchPinned, setWatchPinned] = useState(false);
+  const [watchOpen, setWatchOpen] = useState(true);
   const [wallOpen, setWallOpen] = useState(false);
   const [wallAddr, setWallAddr] = useState(0);
   const [wallIn, setWallIn] = useState('');
@@ -254,11 +267,102 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
         }
       }
       setOamRows([...byTile.entries()].sort((a, b) => a[0] - b[0]).map(([tile, e]) => ({ tile, n: e.n, x: e.x, y: e.y })));
+      /* v0.199: заодно перерисовываем панель КЛИКА ПО СПРАЙТУ (кадр игры + прямоугольники) */
+      drawPick();
     };
     refresh();
     const iv = setInterval(refresh, 650);
     return () => clearInterval(iv);
   }, [oamOpen, oamPage]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /* ---------- v0.199: ПАНЕЛЬ КЛИКА ПО СПРАЙТУ ----------
+     Холст 256×240: рисуем ТЕКУЩИЙ КАДР ИГРЫ (getCanvas, iframe того же происхождения)
+     или тёмную сетку, если ядро ещё не отдало холст; поверх — прямоугольники всех
+     ВИДИМЫХ спрайтов выбранной OAM-страницы (8×8, зелёные; под курсором — золотой).
+     Клик по прямоугольнику → готовое условие «спрайт на экране» (шаг 3). Курсорная
+     строка под холстом объясняет, что есть что. */
+  const drawPick = () => {
+    const cv = pickCanvasRef.current;
+    if (!cv) return;
+    const ctx = cv.getContext('2d');
+    if (!ctx) return;
+    const g = getApi()?.getCanvas() ?? null;
+    if (g) {
+      try {
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(g, 0, 0, 256, 240);
+      } catch { ctx.fillStyle = '#05070f'; ctx.fillRect(0, 0, 256, 240); }
+    } else {
+      ctx.fillStyle = '#05070f';
+      ctx.fillRect(0, 0, 256, 240);
+      ctx.strokeStyle = 'rgba(74,88,168,0.35)';
+      ctx.lineWidth = 1;
+      for (let i = 16; i < 256; i += 16) { ctx.beginPath(); ctx.moveTo(i + 0.5, 0); ctx.lineTo(i + 0.5, 240); ctx.stroke(); }
+      for (let j = 16; j < 240; j += 16) { ctx.beginPath(); ctx.moveTo(0, j + 0.5); ctx.lineTo(256, j + 0.5); ctx.stroke(); }
+    }
+    const heap = getHeap();
+    const pg = oamPageRef.current;
+    if (!heap || pg === null) return;
+    const hov = pickHoverRef.current;
+    for (let i = 0; i < 64; i++) {
+      const p = pg + i * 4;
+      if (p + 3 >= heap.length) break;
+      const y = heap[p], tl = heap[p + 1], x = heap[p + 3];
+      if (y > 0xdf) continue; // спрятан за нижней границей
+      const hot = i === hov;
+      ctx.fillStyle = hot ? 'rgba(255,210,94,0.30)' : 'rgba(74,230,168,0.16)';
+      ctx.fillRect(x, y + 1, 8, 8);
+      ctx.strokeStyle = hot ? '#ffd25e' : 'rgba(74,230,168,0.85)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x - 0.5, y + 0.5, 9, 9);
+    }
+  };
+  /* NES-координаты клика → спрайт под курсором (8×8, расширенный поиск 8×16) */
+  const pickHit = (e: ReactMouseEvent<HTMLCanvasElement>, forHover: boolean): { i: number; tile: number; x: number; y: number } | null => {
+    const cv = pickCanvasRef.current;
+    const heap = getHeap();
+    const pg = oamPageRef.current;
+    if (!cv || !heap || pg === null) return null;
+    const r = cv.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) return null;
+    const nx = Math.floor(((e.clientX - r.left) / r.width) * 256);
+    const ny = Math.floor(((e.clientY - r.top) / r.height) * 240);
+    for (let i = 0; i < 64; i++) {
+      const p = pg + i * 4;
+      if (p + 3 >= heap.length) break;
+      const y = heap[p], tl = heap[p + 1], x = heap[p + 3];
+      if (y > 0xdf) continue;
+      const in8 = nx >= x && nx < x + 8 && ny >= y + 1 && ny < y + 9;
+      const in16 = !in8 && nx >= x && nx < x + 8 && ny >= y + 1 && ny < y + 17; // если у игры спрайты 8×16
+      if (in8 || in16) return { i, tile: tl, x, y };
+    }
+    return forHover ? null : null;
+  };
+
+  /* ---------- v0.199: СЛЕДИЛКА — живые значения отмеченных адресов (650 мс) ---------- */
+  useEffect(() => {
+    const alive = watchOpen || (watchPinned && min);
+    if (!watch.length || !alive) return;
+    const refresh = () => {
+      const heap = getHeap();
+      if (!heap) return;
+      const next: Record<number, number | null> = {};
+      for (const w of watch) next[w.a] = readAt(heap, w.a, w.t);
+      setWatchVals(next);
+    };
+    refresh();
+    const iv = setInterval(refresh, 650);
+    return () => clearInterval(iv);
+  }, [watch, watchOpen, watchPinned, min]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const addWatch = (a: number) => {
+    if (watch.some((w) => w.a === a)) { toast(`0x${hex8(a)} уже в следилке`, 'info'); return; }
+    setWatch([...watch, { a, t }]);
+    setWatchOpen(true);
+    sfx.click();
+    toast(`⭐ 0x${hex8(a)} подмечен — живёт в следилке и обновляется вживую: выигрывай уровень и смотри, какое значение меняется в момент победы`, 'ok');
+  };
+  const removeWatch = (a: number) => setWatch(watch.filter((w) => w.a !== a));
 
   /* v0.70: правка байта из стены — ввод в ДЕСЯТИЧНОМ виде (0–255) или 0x-hex (0x00–0xFF);
      после записи снимок перечитывается сразу — записанный байт подсветится красным */
@@ -573,9 +677,46 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
 
   /* ---------- v0.72: ЗАКРЕПЛЁННАЯ СТЕНА — панель снизу экрана поверх страницы эмулятора.
      Видна, когда стена закреплена И окно свёрнуто: игра целиком видна сверху,
-     дамп живёт снизу и подсвечивает изменения байт прямо во время игры. ---------- */
+     дамп живёт снизу и подсвечивает изменения байт прямо во время игры.
+     v0.199: стена и СЛЕДИЛКА живут в ОДНОЙ нижней колонке (bottomDock), друг над другом. ---------- */
+  const watchRows = (
+    <div className="space-y-1">
+      {watch.map((w) => {
+        const v = watchVals[w.a];
+        return (
+          <div key={w.a} className="flex items-center gap-2 flex-wrap text-[11px]">
+            <span className="font-mono text-sky shrink-0">0x{hex8(w.a)}</span>
+            <span className="tick-label text-faint shrink-0">{CODE_TYPE_LABEL[w.t]}</span>
+            <span className="font-mono text-paper shrink-0">{v === null || v === undefined ? '—' : v.toLocaleString('ru-RU')}</span>
+            {typeof v === 'number' && Number.isFinite(v) && <span className="font-mono text-faint shrink-0">0x{v.toString(16).toUpperCase().padStart(typeSize(w.t) * 2, '0')}</span>}
+            <span className="flex-1" />
+            <button className="px-1 text-faint hover:text-gold cursor-pointer" title={`Сделать условием задания по адресу 0x${hex8(w.a)} (сейчас там ${v ?? '?'})`} onClick={() => { setCondAddr(w.a); setCondVal(v === null || v === undefined ? '' : String(v)); setCondOp('eq'); sfx.click(); }}>🎯</button>
+            <button className="px-1 text-faint hover:text-coral cursor-pointer" title="Убрать из следилки" onClick={() => { removeWatch(w.a); sfx.click(); }}>✕</button>
+          </div>
+        );
+      })}
+    </div>
+  );
+  const watchDock = watchPinned && min && watch.length > 0 ? (
+    <div className="border-t-[3px] border-gold/60 bg-[#0b0e1c] flex flex-col shadow-[0_-10px_36px_rgba(0,0,0,0.65)]">
+      <div className="flex items-center gap-1.5 flex-wrap px-2 py-1.5 border-b-2 border-edge/60">
+        <span className="text-gold shrink-0">⭐</span>
+        <button
+          className="font-display text-[11px] uppercase tracking-wider text-teal cursor-pointer hover:text-gold whitespace-nowrap"
+          onClick={() => { setMin(false); sfx.click(); }}
+          title="Развернуть CodeSearch — поиск, результаты и заморозка сохранены"
+        >
+          CodeSearch{busy ? ' · поиск…' : res ? ` · ${res.count.toLocaleString('ru-RU')}${res.overflow ? '+' : ''}` : ''}
+        </button>
+        <span className="font-pixel text-[8px] text-gold uppercase shrink-0">следилка · закреплена под игрой · {watch.length}</span>
+        <GhostBtn small onClick={() => { setWatchPinned(false); sfx.click(); }} title="Вернуть следилку в окно CodeSearch">⇱ Вернуть в окно</GhostBtn>
+        <GhostBtn small onClick={tryClose} title={closeArm ? 'CodeSearch и следилка ЗАКРОЮТСЯ — нажать ещё раз' : 'Закрыть CodeSearch вместе со следилкой (двухшаговое)'}>{closeArm ? <span className="text-coral font-bold">✕!</span> : Ic.cross(11)}</GhostBtn>
+      </div>
+      <div className="overflow-y-auto px-2 py-1.5">{watchRows}</div>
+    </div>
+  ) : null;
   const wallDock = wallPinned && min && wallOpen ? (
-    <div className="fixed left-0 right-0 bottom-0 z-40 border-t-[3px] border-edge bg-[#0b0e1c] max-h-[46vh] flex flex-col shadow-[0_-10px_36px_rgba(0,0,0,0.65)]">
+    <div className="border-t-[3px] border-edge bg-[#0b0e1c] max-h-[46vh] flex flex-col shadow-[0_-10px_36px_rgba(0,0,0,0.65)]">
       <div className="flex items-center gap-1.5 flex-wrap px-2 py-1.5 border-b-2 border-edge/60">
         <span className="text-teal shrink-0">{Ic.chip(14)}</span>
         <button
@@ -607,11 +748,13 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
     </div>
   ) : null;
 
-  /* ---------- v0.69: СВЁРНУТЫЙ ВИД — маленькая плашка в углу, поиск живёт ---------- */
+  /* ---------- v0.69: СВЁРНУТЫЙ ВИД — маленькая плашка в углу, поиск живёт.
+     v0.199: стена и следилка делят ОДНУ нижнюю панель (колонка друг над другом) ---------- */
   if (min) {
+    const dockOn = (wallPinned && wallOpen) || (watchPinned && watch.length > 0);
     return (
       <>
-        {(!wallPinned || !wallOpen) && (
+        {!dockOn && (
           <div className="fixed left-2 bottom-2 sm:left-3 sm:bottom-3 z-40 pixel-panel pixel-corners border-2 border-edge bg-[#0b0e1c] px-2.5 py-1.5 flex items-center gap-2 max-w-[calc(100vw-1rem)]">
             <span className="text-teal shrink-0">{Ic.chip(14)}</span>
             <button
@@ -622,12 +765,18 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
               CodeSearch{busy ? ' · поиск…' : res ? ` · ${res.count.toLocaleString('ru-RU')}${res.overflow ? '+' : ''}` : ''}
             </button>
             {Object.keys(frozen).length > 0 && <span className="text-sky text-[11px] shrink-0" title={`Заморожено адресов: ${Object.keys(frozen).length} — значения вписываются обратно даже в свёрнутом виде`}>❄{Object.keys(frozen).length}</span>}
+            {watch.length > 0 && <span className="text-gold text-[11px] shrink-0" title={`⭐ Следилка: ${watch.length} — закрепи под игрой или разверни CodeSearch`}>⭐{watch.length}</span>}
             <GhostBtn small onClick={tryClose} title={closeArm ? 'Поиск ПРОПАДЁТ — нажать ещё раз, чтобы закрыть' : 'Закрыть (поиск будет сброшен)'}>
               {closeArm ? <span className="text-coral font-bold">✕!</span> : Ic.cross(11)}
             </GhostBtn>
           </div>
         )}
-        {wallDock}
+        {dockOn && (
+          <div className="fixed left-0 right-0 bottom-0 z-40 flex flex-col max-h-[64vh]">
+            {watchDock}
+            {wallDock}
+          </div>
+        )}
       </>
     );
   }
@@ -764,6 +913,7 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
                                   <button className={`px-1 cursor-pointer ${editAddr === r.a ? 'text-gold' : 'text-faint hover:text-paper'}`} title={`Править позицию ${selP + 1} (0x${hex8(selA)})`} onClick={() => { setEditAddr(r.a); setEditPos(selP); setEditVal(String(selV)); }}>✏</button>
                                   <button className={`px-1 cursor-pointer ${selA in frozen ? 'text-sky' : 'text-faint hover:text-sky'}`} title={selA in frozen ? 'Разморозить' : `Заморозить позицию ${selP + 1} (0x${hex8(selA)}): вписывать значение обратно, игра его не изменит`} onClick={() => toggleFreeze(selA, selV)}>❄</button>
                                   <button className="px-1 text-faint hover:text-gold cursor-pointer" title="Показать это место в стене кода" onClick={() => { setWallAddr(r.a); setWallIn(hex8(r.a)); setWallOpen(true); prevWallRef.current = null; }}>👁</button>
+                                  <button className={`px-1 cursor-pointer ${watch.some((w) => w.a === selA) ? 'text-gold' : 'text-faint hover:text-gold'}`} title={`⭐ Подметить (0x${hex8(selA)}): адрес уедет в СЛЕДИЛКУ и будет обновляться вживую — выигрывай/проигрывай уровень и смотри, какое значение меняется в момент победы`} onClick={() => addWatch(selA)}>⭐</button>
                                   <button className={`px-1 cursor-pointer ${condAddr === selA ? 'text-gold' : 'text-faint hover:text-gold'}`} title={`Сделать условием задания по адресу 0x${hex8(selA)} (позиция ${selP + 1} — сейчас там ${selV})`} onClick={() => { setCondAddr(selA); setCondVal(String(selV)); setCondOp('eq'); }}>🎯</button>
                                 </>
                               );
@@ -971,6 +1121,37 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
             )}
           </div>
 
+          {/* ---------- v0.199: СЛЕДИЛКА ЗНАЧЕНИЙ («значение подметить под эмулятор») ---------- */}
+          <div className="border-2 border-edge px-3 py-3 space-y-2">
+            <button className="flex items-center gap-1.5 cursor-pointer" onClick={() => { setWatchOpen((v) => !v); sfx.click(); }}>
+              <span className={`text-[10px] ${watchOpen ? 'text-gold' : 'text-faint'}`}>{watchOpen ? '▾' : '▸'}</span>
+              <span className="font-pixel text-[8px] text-gold uppercase">⭐ следилка — живые значения (поймать момент победы)</span>
+            </button>
+            {watchOpen && (
+              <>
+                <p className="text-[10.5px] text-dim leading-tight">
+                  Отмечай адреса кнопкой <b className="text-gold">⭐</b> в результатах поиска — они живут здесь и обновляются
+                  дважды в секунду. Рецепт значения ПОБЕДЫ УРОВНЯ: снял «Неизвестное значение» ДО победы → победил уровень →
+                  фильтр «изменилось» → загрузил сохранение (снова «до победы») → фильтр «изменилось» → победил снова →
+                  «изменилось»… Через 2–4 цикла останется горстка адресов — подметь их все ⭐, закрепи под игрой 📌 и посмотри,
+                  какой дёргается ИМЕННО в момент победы. Его — кнопкой 🎯 в условие (обычно это флаг 0→1: двухфазное
+                  «БЫЛО = 0 → СТАЛО ≠ 0» с галочкой «запомнить выполнение»).
+                </p>
+                {watch.length === 0 ? (
+                  <div className="tick-label text-faint py-1">пока пусто — отметь адреса кнопкой ⭐ в результатах поиска</div>
+                ) : (
+                  <>
+                    {watchRows}
+                    <div className="flex items-center gap-2 flex-wrap pt-1">
+                      <GhostBtn small onClick={() => { setWatchPinned(true); setMin(true); sfx.click(); toast('⭐ Следилка закреплена под игрой — живёт в нижней панели, значения обновляются вживую', 'ok'); }} title="Следилка уедет в нижнюю панель ПОД ИГРОЙ (как стена кода): окно CodeSearch свернётся, а значения будут жить поверх страницы эмулятора">📌 Закрепить под игрой</GhostBtn>
+                      <GhostBtn small onClick={() => { setWatch([]); sfx.click(); }} title="Очистить следилку">Очистить</GhostBtn>
+                    </div>
+                  </>
+                )}
+              </>
+            )}
+          </div>
+
           {/* ---------- v0.198: СКАНЕР СПРАЙТОВ (OAM NES) ---------- */}
           <div className="border-2 border-edge px-3 py-3 space-y-2">
             <button className="flex items-center gap-1.5 cursor-pointer" onClick={() => { setOamOpen((v) => !v); sfx.click(); }}>
@@ -981,9 +1162,10 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
               <>
                 <p className="text-[10.5px] text-dim leading-tight">
                   NES хранит спрайты в OAM-таблице (64 спрайта × 4 байта: Y, тайл, атрибуты, X). Сканер находит такие таблицы
-                  в памяти ядра и показывает, КАКИЕ ТАЙЛЫ сейчас на экране. Сделайте условие «тайл X на экране» для задания —
-                  так засчитывают концовки и переходы, когда байт состояния найти не удалось («дошёл до финала» — особый
-                  спрайт появился). Условие ставится кнопкой 🎯 у тайла, затем «шаг 3» собирает код RPC1:…:oam:…
+                  в памяти ядра и рисует ПРЯМО ПО КАРТИНКЕ ИГРЫ рамки всех видимых спрайтов: навёл — подсказал номер и тайл,
+                  КЛИКНУЛ — спрайт стал условием задания. Так засчитывают концовки и переходы, когда байт состояния найти не
+                  удалось («дошёл до финала» — особый спрайт появился). Спрайт убегает? Поставь игру на паузу (кнопка под
+                  игрой) и кликай спокойно. Список тайлов ниже — для сверки.
                 </p>
                 <div className="flex items-center gap-2 flex-wrap">
                   <PxBtn color="teal" small disabled={oamBusy || !heapReady} onClick={() => void scanOamPages()} title="Просканировать память ядра в поисках OAM-таблиц (несколько секунд)">
@@ -1009,7 +1191,29 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
                 )}
                 {oamPage !== null && (
                   <div className="space-y-1">
-                    <div className="tick-label text-faint">тайлы на экране сейчас (0x{hex8(oamPage)}) — 🎯 делает условием задания:</div>
+                    <div className="font-pixel text-[8px] text-teal uppercase pt-1">👆 клик по спрайту — картинка игры + рамки спрайтов</div>
+                    <canvas
+                      ref={pickCanvasRef}
+                      width={256}
+                      height={240}
+                      className="w-full max-w-[512px] border-2 border-edge cursor-crosshair bg-[#05070f]"
+                      style={{ imageRendering: 'pixelated', aspectRatio: '256 / 240' }}
+                      onMouseMove={(e) => { const h = pickHit(e, true); pickHoverRef.current = h ? h.i : null; setPickHover(h); drawPick(); }}
+                      onMouseLeave={() => { pickHoverRef.current = null; setPickHover(null); drawPick(); }}
+                      onClick={(e) => {
+                        const h = pickHit(e, false);
+                        if (!h || oamPage === null) { toast('Кликни по РАМКЕ спрайта — зелёные рамки = видимые спрайты выбранной OAM-страницы', 'err'); return; }
+                        setCondAddr(oamPage); setCondOp('oam'); setCondVal(String(h.tile)); setCondHold('0'); setCondTwo(false);
+                        sfx.click();
+                        toast(`👾 Условие готово: спрайт #${h.i}, тайл ${h.tile} (0x${h.tile.toString(16).toUpperCase().padStart(2, '0')}) — код в «шаге 3». Задай «ВИДЕН ПОДРЯД N с», если спрайт мелькает`, 'ok');
+                      }}
+                    />
+                    <div className="text-[10.5px] text-teal leading-tight">
+                      {pickHover
+                        ? `курсор: спрайт #${pickHover.i} · тайл ${pickHover.tile} (0x${pickHover.tile.toString(16).toUpperCase().padStart(2, '0')}) · X=${pickHover.x} Y=${pickHover.y} — клик сделает его условием`
+                        : 'наведи на зелёную рамку — подскажет номер спрайта и тайл; клик = готовое условие в «шаге 3». Если спрайт убегает — поставь игру на паузу кнопкой под игрой'}
+                    </div>
+                    <div className="tick-label text-faint pt-1">все тайлы страницы (для сверки):</div>
                     <div className="flex flex-wrap gap-1.5">
                       {oamRows.length === 0 && <span className="text-[10.5px] text-coral">видимых спрайтов нет — страница не та, или всё за нижней границей</span>}
                       {oamRows.map((r) => (
