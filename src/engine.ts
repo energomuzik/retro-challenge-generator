@@ -2136,7 +2136,7 @@ export function applyAction(s0: GameSession, a: Action, map: GameMap, opts: Game
           if (energ) log(`⚡ ФРЕНДИ бьёт ${tgt.name}, но ЭНЕРГЕТИК держит удар — БЕЗ УРОНА! (схватить всё равно может)`);
           else {
             tgt.hp = Math.max(0, (tgt.hp ?? RUBG_HP_MAX) - dmgEff);
-            log(`😈 ФРЕНДИ бьёт ${tgt.name} когтями: −${dmgEff}% HP — HP ${Math.round(tgt.hp)}%${immune ? ' (кофе не спасает от УДАРОВ!)' : ''}`);
+            log(`😈 ФРЕНДИ бьёт ${tgt.name} перчаткой: −${dmgEff}% HP — HP ${Math.round(tgt.hp)}%${immune ? ' (кофе не спасает от УДАРОВ!)' : ''}`);
           }
           checkElim();
         }

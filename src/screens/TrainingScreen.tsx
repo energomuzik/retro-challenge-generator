@@ -16,9 +16,10 @@ import { TRAINING, type TSection, type TSlide } from '../trainingData';
    ползунок громкости (localStorage rcgTrainingVol) — сохранены.
    v0.92: ВЫБОР ГОЛОСА ОЗВУЧКИ в шапке окна слайдов — ДМИТРИЙ / КИНАМАН / БЛОГЕРЫ;
    v0.182: у Кинамана свой файл на КАЖДОМ слайде (voice-kin, 114 записей; extra-10 перезаписывается —
-   там пока играет Дмитрий); «Блогеры» ещё не заведены — играет Дмитрий, у кнопки бейдж «скоро»;
-   выбор запоминается (rcgTrainingVoice), смена голоса перезапускает текущий слайд;
-   файлы принимаются и mp3, и FLAC (<раздел>-<номер>.mp3/.flac в voice-kin/, voice-blog/). */
+   там пока играет Дмитрий); выбор запоминается (rcgTrainingVoice), смена голоса перезапускает текущий слайд;
+   файлы принимаются и mp3, и FLAC (<раздел>-<номер>.mp3/.flac в voice-kin/, voice-blog/).
+   v0.200: «Блогеры» → «Донатеры» (заказчик: голос озвучки — донатеры, записи добавляются потихоньку);
+   первая запись уже в папке (voice-blog/play-9.mp3) — бейдж «скоро» у кнопки снялся сам (VOICE_COUNT > 0). */
 
 /* URL кадров: Vite собирает всё из src/assets/training (webp), ключ — имя файла */
 const IMGS = import.meta.glob('../assets/training/*.webp', { eager: true, import: 'default', query: '?url' }) as Record<string, string>;
@@ -28,12 +29,12 @@ const imgOf = (key: string): string | null => {
 };
 
 /* Озвучка: имя файла = `${section.id}-${индексСлайда}.mp3` (или .flac).
-   v0.92: голоса — Дмитрий (voice/), Кинаман (voice-kin/) и Ретро блоггеры (voice-blog/) —
+   v0.92: голоса — Дмитрий (voice/), Кинаман (voice-kin/) и Донатеры (voice-blog/, v0.200 — было «Ретро блоггеры») —
    папки смотрятся glob'ами (и mp3, и FLAC) — файлы кладутся в папку без правок кода.
    У выбранного голоса своего файла нет — автоматически играет Дмитрий.
    ВАЖНО: import.meta.glob — только статические литералы. */
 type TVoiceId = 'dm' | 'kin' | 'blog';
-const VOICE_LABEL: Record<TVoiceId, string> = { dm: 'Дмитрий', kin: 'Кинаман', blog: 'Блогеры' };
+const VOICE_LABEL: Record<TVoiceId, string> = { dm: 'Дмитрий', kin: 'Кинаман', blog: 'Донатеры' };
 const VOICE_DIR: Record<TVoiceId, string> = { dm: '../assets/training/voice/', kin: '../assets/training/voice-kin/', blog: '../assets/training/voice-blog/' };
 const VOICES: Record<string, string> = {
   ...(import.meta.glob('../assets/training/voice/*.mp3', { eager: true, import: 'default', query: '?url' }) as Record<string, string>),
@@ -140,7 +141,7 @@ export default function TrainingScreen() {
   }, []);
 
   /* v0.92: смена голоса — как выключение звука: новая эпоха, текущий слайд перезапускается
-     с новой озвучкой (пока у Кинамана/Блогеров файлов нет — играет Дмитрий) */
+     с новой озвучкой (у голоса нет файла слайда — на этом слайде играет Дмитрий) */
   const changeVoice = useCallback((v: TVoiceId) => {
     if (v === voiceRef.current) return; // тот же голос — слайд не перезапускаем
     setVoice(v);
