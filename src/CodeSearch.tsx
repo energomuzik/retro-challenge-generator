@@ -101,6 +101,12 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
   const [oamRows, setOamRows] = useState<{ tile: number; n: number; x: number; y: number }[]>([]);
   const [oamPageIn, setOamPageIn] = useState('');
   const oamPageRef = useRef<number | null>(null);
+  /* v0.201: МУЛЬТИВЫБОР СПРАЙТОВ ОДНИМ УСЛОВИЕМ — клик по рамке на картинке (или по тайлу
+     в списке) добавляет/убирает тайл из выбора; в «шаге 3» собирается ОДНО условие со
+     СПИСКОМ тайлов «…:oam:66+71+80» = ХОТЬ ОДИН из выбранных виден (удобно для «босс»,
+     где босс — несколько спрайтов, или «финал», где спрайт мигает двумя картинками). */
+  const [oamTiles, setOamTiles] = useState<number[]>([]);
+  const oamTilesRef = useRef<number[]>([]);
   /* v0.199: КЛИК ПО СПРАЙТУ — кадр игры рисуется в панель выбора, поверх — прямоугольники
      спрайтов выбранной OAM-страницы; клик по прямоугольнику = условие «спрайт на экране» */
   const pickCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -112,6 +118,12 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
      под игрой, как стену кода. */
   const [watch, setWatch] = useState<{ a: number; t: CodeType }[]>([]);
   const [watchVals, setWatchVals] = useState<Record<number, number | null>>({});
+  /* v0.201: МИГАНИЕ ПРИ ИЗМЕНЕНИИ — при смене значения строка следилки вспыхивает золотом
+     (и в окне, и в закреплённой панели): краем глаза видно, КАКОЙ адрес сработал в момент
+     победы. watchFlash[a] — время последней смены (ключ строки = адрес+время → CSS-анимация
+     перезапускается на каждую смену). */
+  const [watchFlash, setWatchFlash] = useState<Record<number, number>>({});
+  const watchPrevRef = useRef<Record<number, number | null>>({});
   const [watchPinned, setWatchPinned] = useState(false);
   const [watchOpen, setWatchOpen] = useState(true);
   const [wallOpen, setWallOpen] = useState(false);
@@ -275,6 +287,15 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
     return () => clearInterval(iv);
   }, [oamOpen, oamPage]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  /* v0.201: смена OAM-страницы — выбор спрайтов сбрасывается (тайлы другой страницы),
+     спрайтовое условие в «шаге 3» закрывается, чтобы не остался код со старым списком */
+  const condOpRef = useRef<CodeOp>('eq');
+  condOpRef.current = condOp;
+  useEffect(() => {
+    if (oamTilesRef.current.length) { oamTilesRef.current = []; setOamTiles([]); }
+    if (condOpRef.current === 'oam') { setCondAddr(null); setCondVal(''); }
+  }, [oamPage]); // eslint-disable-line react-hooks/exhaustive-deps
+
   /* ---------- v0.199: ПАНЕЛЬ КЛИКА ПО СПРАЙТУ ----------
      Холст 256×240: рисуем ТЕКУЩИЙ КАДР ИГРЫ (getCanvas, iframe того же происхождения)
      или тёмную сетку, если ядро ещё не отдало холст; поверх — прямоугольники всех
@@ -304,16 +325,18 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
     const pg = oamPageRef.current;
     if (!heap || pg === null) return;
     const hov = pickHoverRef.current;
+    const selSet = new Set(oamTilesRef.current); // v0.201: выбранные в мультивыборе тайлы — золото
     for (let i = 0; i < 64; i++) {
       const p = pg + i * 4;
       if (p + 3 >= heap.length) break;
       const y = heap[p], tl = heap[p + 1], x = heap[p + 3];
       if (y > 0xdf) continue; // спрятан за нижней границей
+      const sel = selSet.has(tl);
       const hot = i === hov;
-      ctx.fillStyle = hot ? 'rgba(255,210,94,0.30)' : 'rgba(74,230,168,0.16)';
+      ctx.fillStyle = sel ? 'rgba(255,207,63,0.42)' : hot ? 'rgba(255,210,94,0.30)' : 'rgba(74,230,168,0.16)';
       ctx.fillRect(x, y + 1, 8, 8);
-      ctx.strokeStyle = hot ? '#ffd25e' : 'rgba(74,230,168,0.85)';
-      ctx.lineWidth = 1;
+      ctx.strokeStyle = sel ? '#ffcf3f' : hot ? '#ffd25e' : 'rgba(74,230,168,0.85)';
+      ctx.lineWidth = sel ? 2 : 1;
       ctx.strokeRect(x - 0.5, y + 0.5, 9, 9);
     }
   };
@@ -336,10 +359,37 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
       const in16 = !in8 && nx >= x && nx < x + 8 && ny >= y + 1 && ny < y + 17; // если у игры спрайты 8×16
       if (in8 || in16) return { i, tile: tl, x, y };
     }
-    return forHover ? null : null;
+      return forHover ? null : null;
   };
 
-  /* ---------- v0.199: СЛЕДИЛКА — живые значения отмеченных адресов (650 мс) ---------- */
+  /* ---------- v0.201: МУЛЬТИВЫБОР СПРАЙТОВ — клик добавляет/убирает тайл ----------
+     Выбор живёт до смены OAM-страницы (страница сменилась — тайлы другой, выбор сброс).
+     «шаг 3» всегда держит ОДНО условие op 'oam' со списком тайлов через «+». */
+  const toggleOamTile = (tile: number) => {
+    const has = oamTiles.includes(tile);
+    const next = has ? oamTiles.filter((x) => x !== tile) : [...oamTiles, tile];
+    setOamTiles(next);
+    oamTilesRef.current = next;
+    if (!next.length) {
+      setCondAddr(null);
+      toast('Выбор спрайтов пуст — кликни по рамке на картинке или по тайлу в списке', 'info');
+    } else {
+      setCondAddr(oamPage);
+      setCondOp('oam');
+      setCondVal(next.join('+'));
+      setCondHold('0');
+      setCondTwo(false);
+    }
+    sfx.click();
+    if (next.length) {
+      toast(has
+        ? `👾 тайл ${tile} убран из выбора — осталось ${next.length}, код в «шаге 3» обновился`
+        : `👾 тайл ${tile} в выборе (всего ${next.length}) — условие в «шаге 3»: сработает, когда ХОТЬ ОДИН из выбранных виден${next.length > 1 ? ' (в коде список через «+»)' : ''}`, 'ok');
+    }
+  };
+
+  /* ---------- v0.199: СЛЕДИЛКА — живые значения отмеченных адресов (650 мс) ----------
+     v0.201: смена значения вспыхивает золотом (watchFlash, ~1.2 с). */
   useEffect(() => {
     const alive = watchOpen || (watchPinned && min);
     if (!watch.length || !alive) return;
@@ -349,6 +399,15 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
       const next: Record<number, number | null> = {};
       for (const w of watch) next[w.a] = readAt(heap, w.a, w.t);
       setWatchVals(next);
+      /* мигание: сравниваем с прошлым опросом; первый опрос нового адреса не мигает */
+      const prev = watchPrevRef.current;
+      const flashes: Record<number, number> = {};
+      for (const a of Object.keys(next)) {
+        const k = Number(a);
+        if (k in prev && prev[k] !== next[k]) flashes[k] = Date.now();
+      }
+      watchPrevRef.current = next;
+      if (Object.keys(flashes).length) setWatchFlash((f) => ({ ...f, ...flashes }));
     };
     refresh();
     const iv = setInterval(refresh, 650);
@@ -359,8 +418,9 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
     if (watch.some((w) => w.a === a)) { toast(`0x${hex8(a)} уже в следилке`, 'info'); return; }
     setWatch([...watch, { a, t }]);
     setWatchOpen(true);
+    delete watchPrevRef.current[a]; // первый опрос нового адреса — без вспышки
     sfx.click();
-    toast(`⭐ 0x${hex8(a)} подмечен — живёт в следилке и обновляется вживую: выигрывай уровень и смотри, какое значение меняется в момент победы`, 'ok');
+    toast(`⭐ 0x${hex8(a)} подмечен — живёт в следилке и обновляется вживую: выигрывай уровень и смотри, какое значение меняется в момент победы (смена значения вспыхивает золотом)`, 'ok');
   };
   const removeWatch = (a: number) => setWatch(watch.filter((w) => w.a !== a));
 
@@ -559,15 +619,26 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
   /* v0.196: condCode собирается сразу двухфазным, когда включён «было → стало»:
      «RPC1:…:gt:0>RPC1:…:eq:0>N» — копия и база кодов получают верный код без ручной правки.
      v0.198: у ОДНОФАЗНОГО условия поле «ДЕРЖАТЬ» (у спрайтовых — «виден N с подряд»)
-     сериализуется хвостом «>N». */
+     сериализуется хвостом «>N».
+     v0.201: спрайтовое условие с мультивыбором — condVal «66+71+80» превращается в
+     MemCond { v: 66, tiles: [66,71,80] } и сериализуется списком «…:oam:66+71+80». */
+  const condTiles = condOp === 'oam' && condAddr !== null && condVal.includes('+')
+    ? condVal.split('+').map((x) => x.trim()).filter((x) => /^\d+$/.test(x)).map((x) => Math.min(255, Math.floor(Number(x))))
+    : null;
+  const condMem = (): MemCond => condOp === 'oam'
+    ? { a: condAddr ?? 0, t, op: 'oam', v: condTiles?.[0] ?? 0, ...(condTiles && condTiles.length > 1 ? { tiles: condTiles } : {}) }
+    : { a: condAddr ?? 0, t, op: condOp, v: Number(condVal) || 0 };
   const condCode = condAddr !== null ? formatCond(condTwo
     ? {
-        a: condAddr, t, op: condOp, v: Number(condVal) || 0,
+        ...condMem(),
         then: { a: condAddr, t, op: condThenOp, v: Number(condThenVal) || 0 },
         holdSec: Number.isFinite(Number(condHold)) && Number(condHold) > 0 ? Math.min(60, Math.round(Number(condHold))) : 0,
       }
-    : { a: condAddr, t, op: condOp, v: Number(condVal) || 0, holdSec: Number.isFinite(Number(condHold)) && Number(condHold) > 0 ? Math.min(60, Math.round(Number(condHold))) : 0 }) : '';
-  const condValid = condAddr !== null && condVal.trim() !== '' && Number.isFinite(Number(condVal))
+    : { ...condMem(), holdSec: Number.isFinite(Number(condHold)) && Number(condHold) > 0 ? Math.min(60, Math.round(Number(condHold))) : 0 }) : '';
+  const condValid = condAddr !== null
+    && (condOp === 'oam'
+      ? condVal.trim() !== '' && (condTiles === null || condTiles.length > 0) // список «66+71+80» или одиночный тайл
+      : condVal.trim() !== '' && Number.isFinite(Number(condVal)))
     && (!condTwo || (condThenVal.trim() !== '' && Number.isFinite(Number(condThenVal))));
   const toggleCondTwo = () => {
     setCondTwo((v) => {
@@ -683,8 +754,12 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
     <div className="space-y-1">
       {watch.map((w) => {
         const v = watchVals[w.a];
+        /* v0.201: МИГАНИЕ — строка вспыхивает золотом на ~1.2 с при СМЕНЕ значения
+           (ключ = адрес+время вспышки → CSS-анимация перезапускается на каждую смену) */
+        const fl = watchFlash[w.a];
+        const hot = !!fl && Date.now() - fl < 1400;
         return (
-          <div key={w.a} className="flex items-center gap-2 flex-wrap text-[11px]">
+          <div key={`${w.a}-${fl ?? 0}`} className={`flex items-center gap-2 flex-wrap text-[11px] px-1 -mx-1 ${hot ? 'watch-flash' : ''}`}>
             <span className="font-mono text-sky shrink-0">0x{hex8(w.a)}</span>
             <span className="tick-label text-faint shrink-0">{CODE_TYPE_LABEL[w.t]}</span>
             <span className="font-mono text-paper shrink-0">{v === null || v === undefined ? '—' : v.toLocaleString('ru-RU')}</span>
@@ -943,13 +1018,16 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
                   {/* v0.198: «спрайт на экране» ставится сканером «👾 Спрайты», руками не выбирают */}
                   <option value="oam">👾 спрайт на экране</option>
                 </select>
-                <input className="field-in w-28 px-2 py-1.5 text-[12px]" value={condVal} onChange={(e) => setCondVal(e.target.value)} placeholder={condOp === 'oam' ? 'номер тайла' : 'значение'} />
+                <input className="field-in w-28 px-2 py-1.5 text-[12px]" value={condVal} onChange={(e) => setCondVal(e.target.value)} placeholder={condOp === 'oam' ? 'тайл или 66+71+80' : 'значение'} />
               </div>
               {condOp === 'oam' && (
                 <p className="text-[10.5px] text-teal leading-tight">
                   👾 РЕЖИМ СПРАЙТА: адрес — начало OAM-таблицы NES в памяти ядра (64 спрайта × 4 байта: Y, тайл, атрибуты, X),
                   «значение» — номер тайла. Найдите и то и другое сканером «👾 Спрайты» ниже (или стеной кода: строка из 64
                   четвёрок, второй байт каждой — тайл). В задании условие выполнится, когда тайл появится на экране.
+                  <b className="text-paper"> МУЛЬТИВЫБОР (v0.201):</b> кликайте по нескольким спрайтам на картинке (золотые рамки) —
+                  в коде будет СПИСОК через «+» («…:oam:66+71+80»), и условие выполнится, когда ХОТЬ ОДИН из выбранных тайлов виден
+                  (босс из нескольких спрайтов, мигающий финал, «любой из трёх предметов»).
                 </p>
               )}
               {/* v0.196: ДВУХФАЗНОЕ «БЫЛО → СТАЛО» — кнопка сразу в CodeSearch (как в редакторе заданий):
@@ -1201,27 +1279,33 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
                       onMouseMove={(e) => { const h = pickHit(e, true); pickHoverRef.current = h ? h.i : null; setPickHover(h); drawPick(); }}
                       onMouseLeave={() => { pickHoverRef.current = null; setPickHover(null); drawPick(); }}
                       onClick={(e) => {
+                        /* v0.201: МУЛЬТИВЫБОР — клик по рамке добавляет/убирает тайл из выбора,
+                           одно условие «хоть один виден» собирается на все выбранные сразу */
                         const h = pickHit(e, false);
-                        if (!h || oamPage === null) { toast('Кликни по РАМКЕ спрайта — зелёные рамки = видимые спрайты выбранной OAM-страницы', 'err'); return; }
-                        setCondAddr(oamPage); setCondOp('oam'); setCondVal(String(h.tile)); setCondHold('0'); setCondTwo(false);
-                        sfx.click();
-                        toast(`👾 Условие готово: спрайт #${h.i}, тайл ${h.tile} (0x${h.tile.toString(16).toUpperCase().padStart(2, '0')}) — код в «шаге 3». Задай «ВИДЕН ПОДРЯД N с», если спрайт мелькает`, 'ok');
+                        if (!h || oamPage === null) { toast('Кликни по РАМКЕ спрайта — зелёные рамки = видимые спрайты выбранной OAM-страницы; клик добавляет/убирает тайл из выбора', 'err'); return; }
+                        toggleOamTile(h.tile);
                       }}
                     />
                     <div className="text-[10.5px] text-teal leading-tight">
                       {pickHover
-                        ? `курсор: спрайт #${pickHover.i} · тайл ${pickHover.tile} (0x${pickHover.tile.toString(16).toUpperCase().padStart(2, '0')}) · X=${pickHover.x} Y=${pickHover.y} — клик сделает его условием`
-                        : 'наведи на зелёную рамку — подскажет номер спрайта и тайл; клик = готовое условие в «шаге 3». Если спрайт убегает — поставь игру на паузу кнопкой под игрой'}
+                        ? `курсор: спрайт #${pickHover.i} · тайл ${pickHover.tile} (0x${pickHover.tile.toString(16).toUpperCase().padStart(2, '0')}) · X=${pickHover.x} Y=${pickHover.y} — клик добавит/уберёт тайл из выбора`
+                        : 'зелёные рамки — видимые спрайты; КЛИК добавляет тайл в выбор (повторный клик убирает), золотые рамки = выбрано; можно выбрать несколько — ОДНО условие «хоть один виден»'}
                     </div>
+                    {oamTiles.length > 0 && (
+                      <div className="flex items-center gap-2 flex-wrap pt-1">
+                        <span className="font-pixel text-[8px] text-gold uppercase">выбрано: {oamTiles.length} · {oamTiles.join(', ')}</span>
+                        <GhostBtn small onClick={() => { oamTilesRef.current = []; setOamTiles([]); setCondAddr(null); sfx.click(); toast('Выбор спрайтов сброшен — условие «шага 3» закрылось', 'info'); }} title="Убрать все тайлы из выбора — условие «шага 3» закроется">Сбросить выбор</GhostBtn>
+                      </div>
+                    )}
                     <div className="tick-label text-faint pt-1">все тайлы страницы (для сверки):</div>
                     <div className="flex flex-wrap gap-1.5">
                       {oamRows.length === 0 && <span className="text-[10.5px] text-coral">видимых спрайтов нет — страница не та, или всё за нижней границей</span>}
                       {oamRows.map((r) => (
                         <button key={r.tile}
-                          className={`px-1.5 py-0.5 text-[10.5px] font-mono cursor-pointer border ${condOp === 'oam' && condAddr === oamPage && condVal === String(r.tile) ? 'border-gold text-gold' : 'border-edge text-paper hover:text-gold hover:border-gold/60'}`}
-                          title={`тайл ${r.tile} (0x${r.tile.toString(16).toUpperCase().padStart(2, '0')}) — спрайтов на экране: ${r.n}, последний X=${r.x} Y=${r.y}. Клик: сделать условием «спрайт на экране»`}
-                          onClick={() => { setCondAddr(oamPage); setCondOp('oam'); setCondVal(String(r.tile)); setCondHold('0'); setCondTwo(false); sfx.click(); }}>
-                          тайл {r.tile}{r.n > 1 ? ` ×${r.n}` : ''} 🎯
+                          className={`px-1.5 py-0.5 text-[10.5px] font-mono cursor-pointer border ${oamTiles.includes(r.tile) ? 'border-gold text-gold bg-gold/10' : condOp === 'oam' && condAddr === oamPage && condVal === String(r.tile) ? 'border-gold text-gold' : 'border-edge text-paper hover:text-gold hover:border-gold/60'}`}
+                          title={`тайл ${r.tile} (0x${r.tile.toString(16).toUpperCase().padStart(2, '0')}) — спрайтов на экране: ${r.n}, последний X=${r.x} Y=${r.y}. Клик: добавить/убрать из мультивыбора (золото = выбран)`}
+                          onClick={() => toggleOamTile(r.tile)}>
+                          тайл {r.tile}{r.n > 1 ? ` ×${r.n}` : ''}{oamTiles.includes(r.tile) ? ' ✓' : ''}
                         </button>
                       ))}
                     </div>

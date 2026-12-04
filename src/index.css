@@ -323,6 +323,12 @@ canvas { image-rendering: pixelated; }
 @keyframes blink-hard { 0%, 55% { opacity: 1; } 56%, 100% { opacity: 0; } }
 .blink-hard { animation: blink-hard 1.1s steps(1) infinite; }
 
+/* v0.201: МИГАНИЕ СЛЕДИЛКИ — строка «⭐ следилки» вспыхивает золотом при СМЕНЕ значения
+   (и в окне CodeSearch, и в закреплённой под игрой панели); анимация однократная,
+   перезапуск — перерисовкой строки (ключ React = адрес + время вспышки) */
+@keyframes watch-flash { 0% { background-color: rgba(255, 207, 63, 0.45); } 100% { background-color: transparent; } }
+.watch-flash { animation: watch-flash 1.2s ease-out 1; }
+
 @keyframes floaty { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-9px); } }
 .floaty { animation: floaty 3.4s ease-in-out infinite; }
 

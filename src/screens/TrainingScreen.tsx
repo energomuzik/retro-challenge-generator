@@ -19,7 +19,12 @@ import { TRAINING, type TSection, type TSlide } from '../trainingData';
    там пока играет Дмитрий); выбор запоминается (rcgTrainingVoice), смена голоса перезапускает текущий слайд;
    файлы принимаются и mp3, и FLAC (<раздел>-<номер>.mp3/.flac в voice-kin/, voice-blog/).
    v0.200: «Блогеры» → «Донатеры» (заказчик: голос озвучки — донатеры, записи добавляются потихоньку);
-   первая запись уже в папке (voice-blog/play-9.mp3) — бейдж «скоро» у кнопки снялся сам (VOICE_COUNT > 0). */
+   первая запись уже в папке (voice-blog/play-9.mp3) — бейдж «скоро» у кнопки снялся сам (VOICE_COUNT > 0).
+   v0.201: ОДИН ГОЛОС «Донатеры» (заказчик: «удалить всю озвучку кинамана, и простую озвучку дмитрия.
+   А озвучку донатеров оставить. Т.е. озвучка дмитрия в озвучке донатеров должна остаться… Игрок не будет
+   переключать озвучку»): кнопки «Дмитрий»/«Кинаман» убраны — осталась одна «Донатеры»; где у донатеров
+   своей записи нет — играет Дмитрий (фолбэк voiceOf, файлы voice/ остаются в комплекте); папка voice-kin/
+   больше не читается (глоб снят) и удаляется из репо командой git rm — 23 МБ в билд больше не попадают. */
 
 /* URL кадров: Vite собирает всё из src/assets/training (webp), ключ — имя файла */
 const IMGS = import.meta.glob('../assets/training/*.webp', { eager: true, import: 'default', query: '?url' }) as Record<string, string>;
@@ -29,18 +34,18 @@ const imgOf = (key: string): string | null => {
 };
 
 /* Озвучка: имя файла = `${section.id}-${индексСлайда}.mp3` (или .flac).
-   v0.92: голоса — Дмитрий (voice/), Кинаман (voice-kin/) и Донатеры (voice-blog/, v0.200 — было «Ретро блоггеры») —
+   v0.92: голоса — Дмитрий (voice/) и Донатеры (voice-blog/, v0.200 — было «Ретро блоггеры») —
    папки смотрятся glob'ами (и mp3, и FLAC) — файлы кладутся в папку без правок кода.
-   У выбранного голоса своего файла нет — автоматически играет Дмитрий.
+   v0.201: ГОЛОС ОДИН — «Донатеры»: своя запись слайда играет у них, где записи нет —
+   автоматически играет Дмитрий (фолбэк voiceOf('dm')). Папка voice-kin/ (Кинаман) больше
+   не читается и удаляется из репо — «делать много озвучек — тратить силы зря».
    ВАЖНО: import.meta.glob — только статические литералы. */
-type TVoiceId = 'dm' | 'kin' | 'blog';
-const VOICE_LABEL: Record<TVoiceId, string> = { dm: 'Дмитрий', kin: 'Кинаман', blog: 'Донатеры' };
-const VOICE_DIR: Record<TVoiceId, string> = { dm: '../assets/training/voice/', kin: '../assets/training/voice-kin/', blog: '../assets/training/voice-blog/' };
+type TVoiceId = 'dm' | 'blog';
+const VOICE_LABEL: Record<TVoiceId, string> = { dm: 'Дмитрий', blog: 'Донатеры' };
+const VOICE_DIR: Record<TVoiceId, string> = { dm: '../assets/training/voice/', blog: '../assets/training/voice-blog/' };
 const VOICES: Record<string, string> = {
   ...(import.meta.glob('../assets/training/voice/*.mp3', { eager: true, import: 'default', query: '?url' }) as Record<string, string>),
   ...(import.meta.glob('../assets/training/voice/*.flac', { eager: true, import: 'default', query: '?url' }) as Record<string, string>),
-  ...(import.meta.glob('../assets/training/voice-kin/*.mp3', { eager: true, import: 'default', query: '?url' }) as Record<string, string>),
-  ...(import.meta.glob('../assets/training/voice-kin/*.flac', { eager: true, import: 'default', query: '?url' }) as Record<string, string>),
   ...(import.meta.glob('../assets/training/voice-blog/*.mp3', { eager: true, import: 'default', query: '?url' }) as Record<string, string>),
   ...(import.meta.glob('../assets/training/voice-blog/*.flac', { eager: true, import: 'default', query: '?url' }) as Record<string, string>),
 };
@@ -56,8 +61,9 @@ const voiceOf = (v: TVoiceId, secId: string, idx: number): string | null => {
   if (typeof hit === 'string') return hit;
   return v === 'dm' ? null : voiceOf('dm', secId, idx);
 };
-/* v0.103: сколько у голоса СВОИХ записей — бейдж «скоро» вешаем только когда их нет вовсе */
-const VOICE_COUNT: Record<TVoiceId, number> = { dm: 0, kin: 0, blog: 0 };
+/* v0.103: сколько у голоса СВОИХ записей — бейдж «скоро» вешаем только когда их нет вовсе
+   (v0.201: голос один — «Донатеры»; Дмитрий — фолбэк, ему бейдж не положен по определению) */
+const VOICE_COUNT: Record<TVoiceId, number> = { dm: 0, blog: 0 };
 (Object.keys(VOICES) as string[]).forEach((k) => {
   (Object.keys(VOICE_DIR) as TVoiceId[]).forEach((v) => { if (k.startsWith(VOICE_DIR[v])) VOICE_COUNT[v]++; });
 });
@@ -95,14 +101,11 @@ export default function TrainingScreen() {
   const [play, setPlay] = useState<PlayState | null>(null);
   const [paused, setPaused] = useState(false);
   const [muted, setMuted] = useState(false);
-  /* v0.92: голос озвучки — ДМИТРИЙ / КИНАМАН / БЛОГЕРЫ (заглушка: пока играет Дмитрий),
-     выбор запоминается (rcgTrainingVoice) */
-  const [voice, setVoice] = useState<TVoiceId>(() => {
-    try {
-      const raw = localStorage.getItem('rcgTrainingVoice');
-      if (raw === 'kin' || raw === 'blog' || raw === 'dm') return raw;
-    } catch { /* noop */ }
-    return 'dm';
+  /* v0.201: голос ОДИН — «Донатеры» (выбор убран: «игрок не будет переключать озвучку»).
+     Прежний ключ rcgTrainingVoice больше не читается и вычищается один раз. */
+  const [voice] = useState<TVoiceId>(() => {
+    try { localStorage.removeItem('rcgTrainingVoice'); } catch { /* noop */ }
+    return 'blog';
   });
   const voiceRef = useRef<TVoiceId>(voice);
   voiceRef.current = voice;
@@ -141,15 +144,8 @@ export default function TrainingScreen() {
   }, []);
 
   /* v0.92: смена голоса — как выключение звука: новая эпоха, текущий слайд перезапускается
-     с новой озвучкой (у голоса нет файла слайда — на этом слайде играет Дмитрий) */
-  const changeVoice = useCallback((v: TVoiceId) => {
-    if (v === voiceRef.current) return; // тот же голос — слайд не перезапускаем
-    setVoice(v);
-    try { localStorage.setItem('rcgTrainingVoice', v); } catch { /* noop */ }
-    sfx.click();
-    epoch.current += 1;
-    setPlay((p) => (p ? { ...p } : p));
-  }, []);
+     с новой озвучкой (у голоса нет файла слайда — на этом слайде играет Дмитрий).
+     v0.201: переключение голосов убрано (голос один) — функция не нужна. */
 
   /* ---------- v0.81: проигрывание кадров слайда ----------
      Кадры распределяются РАВНОМЕРНО на длительность озвучки: узнаём duration
@@ -315,11 +311,9 @@ export default function TrainingScreen() {
   const totalSlides = useMemo(() => TRAINING.reduce((n, s) => n + s.slides.length, 0), []);
   const voiceNote = !voiceOk
     ? 'Этот слайд без озвучки — таймер'
-    : voice === 'dm'
-      ? 'Озвучка: нейроголос Дмитрий (mp3)'
-      : ownVoice
-        ? `Озвучка: голос «${VOICE_LABEL[voice]}»`
-        : `У голоса «${VOICE_LABEL[voice]}» нет записи этого слайда — играет Дмитрий`;
+    : ownVoice
+      ? 'Озвучка: голос «Донатеры»'
+      : 'У «Донатеров» нет записи этого слайда — играет Дмитрий';
 
   return (
     <div className="h-full crt-grid-bg relative overflow-hidden">
@@ -389,24 +383,13 @@ export default function TrainingScreen() {
           {/* шапка окна */}
           <div className="shrink-0 flex items-center gap-2 px-4 py-3 border-b-2 border-edge bg-[rgba(13,18,38,0.8)]">
             <span className="font-pixel text-[10px]" style={{ color: play.color }}>{play.title.toUpperCase()}</span>
-            {/* v0.92→v0.103: выбор голоса озвучки — ДМИТРИЙ / КИНАМАН / БЛОГЕРЫ; бейдж «скоро» только
-                у голосов без своих записей (Кинаман записался — бейдж снят); выбор запоминается,
-                смена перезапускает текущий слайд */}
-            <span className="ml-2 hidden sm:flex items-center gap-1">
-              <span className="font-pixel text-[8px] text-faint">ГОЛОС:</span>
-              {(Object.keys(VOICE_LABEL) as TVoiceId[]).map((v) => (
-                <button
-                  key={v}
-                  title={v === 'dm' ? 'Озвучка Дмитрия (нейроголос)' : VOICE_COUNT[v] > 0 ? `Голос «${VOICE_LABEL[v]}»: ${VOICE_COUNT[v]} записей; где своей нет — играет Дмитрий` : `Голос «${VOICE_LABEL[v]}» — записи ещё в работе, пока играет Дмитрий`}
-                  onClick={() => changeVoice(v)}
-                  className={`relative px-1.5 py-0.5 border-2 font-pixel text-[8px] uppercase ${voice === v ? 'text-gold border-gold' : 'text-dim border-edge hover:border-edge2'}`}
-                >
-                  {VOICE_LABEL[v]}
-                  {v !== 'dm' && VOICE_COUNT[v] === 0 && (
-                    <span className="absolute -top-1.5 -right-1.5 px-0.5 text-[7px] leading-none text-magma bg-[rgba(6,9,20,0.85)] border border-magma/60">скоро</span>
-                  )}
-                </button>
-              ))}
+            {/* v0.201: голос ОДИН — «Донатеры» (кнопки «Дмитрий»/«Кинаман» убраны: игрок не
+                переключает озвучку; где у донатеров своей записи нет — играет Дмитрий) */}
+            <span
+              className="ml-2 px-1.5 py-0.5 border-2 border-gold font-pixel text-[8px] uppercase text-gold shrink-0"
+              title={`Голос «Донатеры»: ${VOICE_COUNT.blog} ${VOICE_COUNT.blog === 1 ? 'запись' : 'записей'}; где своей нет — играет Дмитрий. Новые записи добавляются копированием файла в src/assets/training/voice-blog/`}
+            >
+              Голос: Донатеры
             </span>
             <span className="ml-auto font-pixel text-[9px] text-faint">{play.idx + 1} / {play.items.length}</span>
             <button title={paused ? 'Продолжить (пробел)' : 'Пауза (пробел)'} onClick={togglePause}

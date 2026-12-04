@@ -128,14 +128,21 @@ export const parseHex = (s: string): number | null => {
  *  например «RPC1:001AB2C8:u8:gt:0>RPC1:001AB2C8:u8:eq:0>0» (был жив → стал 0).
  *  v0.198: ОДНОФАЗНОЕ условие с удержанием сериализуется хвостом «>N»
  *  («RPC1:00000200:u8:oam:66>3» — тайл 66 виден 3 с подряд), join/latch не
- *  сериализуются — они живут в объекте условия внутри карты. */
+ *  сериализуются — они живут в объекте условия внутри карты.
+ *  v0.201: МУЛЬТИВЫБОР СПРАЙТОВ — у op 'oam' с tiles (2+ тайла) значение пишется
+ *  списком через «+»: «RPC1:00000200:u8:oam:66+71+80» (хоть один виден). */
+export const oamVal = (c: MemCond): string =>
+  c.op === 'oam' && c.tiles && c.tiles.length > 1 ? c.tiles.join('+') : String(c.v);
+
 export const formatCond = (c: MemCond): string => c.then
-  ? `${CODE_PREFIX}:${hex8(c.a)}:${c.t}:${c.op}:${c.v}>${formatCond(c.then)}>${c.holdSec ?? 0}`
-  : `${CODE_PREFIX}:${hex8(c.a)}:${c.t}:${c.op}:${c.v}` + ((c.holdSec ?? 0) > 0 ? `>${c.holdSec}` : '');
+  ? `${CODE_PREFIX}:${hex8(c.a)}:${c.t}:${c.op}:${oamVal(c)}>${formatCond(c.then)}>${c.holdSec ?? 0}`
+  : `${CODE_PREFIX}:${hex8(c.a)}:${c.t}:${c.op}:${oamVal(c)}` + ((c.holdSec ?? 0) > 0 ? `>${c.holdSec}` : '');
 
 /** Строка → условие (терпит лишние пробелы, 0x-префикс, строчные буквы).
  *  v0.195: понимает и двухфазный вид «фаза1>фаза2>секунд».
- *  v0.198: понимает однофазный вид с удержанием «…:V>N» и оператор 'oam' («спрайт»). */
+ *  v0.198: понимает однофазный вид с удержанием «…:V>N» и оператор 'oam' («спрайт»).
+ *  v0.201: у 'oam' значение может быть СПИСКОМ через «+» («…:oam:66+71+80») —
+ *  мультивыбор спрайтов одним условием: tiles = список, v = первый тайл. */
 export function parseCond(s: string): MemCond | null {
   const str = s.trim();
   if (str.includes('>')) {
@@ -159,8 +166,18 @@ export function parseCond(s: string): MemCond | null {
   const a = parseHex(parts[1]);
   const t = parts[2].toLowerCase() as CodeType;
   const op = parts[3].toLowerCase() as CodeOp;
+  if (a === null || !(t in CODE_TYPE_LABEL) || !(['eq', 'ne', 'gt', 'lt', 'ge', 'le', 'oam'] as CodeOp[]).includes(op)) return null;
+  /* v0.201: спрайтовое условие со СПИСКОМ тайлов («66+71+80») — валидируем каждый,
+     дубликаты убираем, порядок сохраняем (как кликали); один тайл = как раньше.
+     ВЕТКА ДО Number.isFinite: у списка v = '66+71+80' не число — иначе NaN вернул бы null. */
+  if (op === 'oam' && parts[4].includes('+')) {
+    const seg = parts[4].split('+');
+    if (!seg.every((x) => /^\d+$/.test(x))) return null;
+    const tiles = [...new Set(seg.map((x) => Math.min(255, Math.floor(Number(x)))))];
+    return { a, t, op, v: tiles[0], tiles };
+  }
   const v = Number(parts[4]);
-  if (a === null || !(t in CODE_TYPE_LABEL) || !(['eq', 'ne', 'gt', 'lt', 'ge', 'le', 'oam'] as CodeOp[]).includes(op) || !Number.isFinite(v)) return null;
+  if (!Number.isFinite(v)) return null;
   return { a, t, op, v };
 }
 
@@ -171,12 +188,14 @@ export const OP_LABEL: Record<CodeOp, string> = { eq: '=', ne: '≠', gt: '>', l
    Условие «тайл X виден на экране» = в таблице по адресу a есть спрайт с тайлом v,
    у которого Y ≤ 0xDF (игры прячут неиспользуемые спрайты за нижней границей, Y ≥ 0xEF).
    Адрес a — начало OAM-таблицы В ПАМЯТИ ЯДРА (смещение в куче WASM — у каждого ядра
-   своё; его находит сканер «👾 Спрайты» в CodeSearch). Работает для NES-ромов. */
-export const oamHit = (heap: Uint8Array, base: number, tile: number): boolean => {
+   своё; его находит сканер «👾 Спрайты» в CodeSearch). Работает для NES-ромов.
+   v0.201: тайл может быть СПИСКОМ (мультивыбор одним условием) — ХОТЬ ОДИН виден. */
+export const oamHit = (heap: Uint8Array, base: number, tile: number | number[]): boolean => {
+  const want = Array.isArray(tile) ? tile : [tile];
   for (let i = 0; i < 64; i++) {
     const o = base + i * 4;
     if (o + 3 >= heap.length) return false;
-    if (heap[o + 1] === tile && heap[o] <= 0xdf) return true;
+    if (heap[o] <= 0xdf && want.includes(heap[o + 1])) return true;
   }
   return false;
 };
@@ -185,8 +204,10 @@ export const oamHit = (heap: Uint8Array, base: number, tile: number): boolean =>
  *  v0.195: двухфазное — «сначала …, а ЗАТЕМ … (продержавшись N с)».
  *  v0.198: спрайтовое условие и однофазное удержание; латч «запомнить выполнение». */
 export const memCondText = (c: MemCond) => {
+  const tilesLbl = (x: MemCond): string =>
+    x.op === 'oam' && x.tiles && x.tiles.length > 1 ? ` тайлы ${x.tiles.join('/')}` : ` тайл ${x.v}`;
   const one = (x: MemCond) => x.op === 'oam'
-    ? `спрайт NES на экране: тайл ${x.v} (OAM 0x${hex8(x.a)})`
+    ? `спрайт NES на экране:${tilesLbl(x)} (OAM 0x${hex8(x.a)}) — хоть один виден`
     : `память 0x${hex8(x.a)} (${CODE_TYPE_LABEL[x.t]}) ${OP_LABEL[x.op]} ${x.v}`;
   const tail = (holdSec?: number, latch?: boolean) =>
     (holdSec ? `, продержавшись ${holdSec} с` : '') + (latch ? ' — ЗАПОМНИТЬ выполнение (однажды выполнившись — считается до конца задания)' : '');

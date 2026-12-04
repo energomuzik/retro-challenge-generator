@@ -1378,8 +1378,9 @@ export default function TaskEditor() {
                                     title="Начало OAM-таблицы (64 спрайта × 4 байта) В ПАМЯТИ ЯДРА — его находит сканер «👾 Спрайты» в CodeSearch" />
                                   <span className="text-[10px] text-faint">тайл:</span>
                                   <input type="number" min={0} max={255} className="field-in w-16 px-1.5 py-0.5 text-[11px]" value={String(e.cond.v)}
-                                    onChange={(ev) => { const n = Math.max(0, Math.min(255, Math.floor(Number(ev.target.value) || 0))); setFCondX(fCondX.map((x, j) => (j === i && x.cond ? { ...x, cond: { ...x.cond, v: n }, raw: formatCond({ ...x.cond, v: n }) } : x))); }}
-                                    title="Номер тайла спрайта (0–255) — из списка сканера «👾 Спрайты»" />
+                                    onChange={(ev) => { const n = Math.max(0, Math.min(255, Math.floor(Number(ev.target.value) || 0))); setFCondX(fCondX.map((x, j) => (j === i && x.cond ? { ...x, cond: { ...x.cond, v: n, tiles: undefined }, raw: formatCond({ ...x.cond, v: n, tiles: undefined }) } : x))); }}
+                                    title="Номер тайла спрайта (0–255) — из списка сканера «👾 Спрайты»; правка руками оставляет ОДИН тайл (мультивыбор задаётся кликами в CodeSearch)" />
+                                  {e.cond.tiles && e.cond.tiles.length > 1 && <span className="text-[10px] text-faint" title="Условие собрано мультивыбором в CodeSearch: засчитается, когда ХОТЬ ОДИН из тайлов виден">в коде список: {e.cond.tiles.join('/')}</span>}
                                   <span className="text-[10px] text-faint">виден подряд, с:</span>
                                   <input type="number" min={0} max={60} className="field-in w-14 px-1.5 py-0.5 text-[11px]" value={String(e.cond.holdSec ?? 0)}
                                     onChange={(ev) => { const n = Math.max(0, Math.min(60, Math.round(Number(ev.target.value) || 0))); setFCondX(fCondX.map((x, j) => (j === i && x.cond ? { ...x, cond: { ...x.cond, holdSec: n }, raw: formatCond({ ...x.cond, holdSec: n }) } : x))); }}
@@ -1514,8 +1515,9 @@ export default function TaskEditor() {
                                     title="Начало OAM-таблицы (64 спрайта × 4 байта) В ПАМЯТИ ЯДРА — его находит сканер «👾 Спрайты» в CodeSearch" />
                                   <span className="text-[10px] text-faint">тайл:</span>
                                   <input type="number" min={0} max={255} className="field-in w-16 px-1.5 py-0.5 text-[11px]" value={String(e.cond.v)}
-                                    onChange={(ev) => { const n = Math.max(0, Math.min(255, Math.floor(Number(ev.target.value) || 0))); setFCondFailX(fCondFailX.map((x, j) => (j === i && x.cond ? { ...x, cond: { ...x.cond, v: n }, raw: formatCond({ ...x.cond, v: n }) } : x))); }}
-                                    title="Номер тайла спрайта (0–255) — из списка сканера «👾 Спрайты»" />
+                                    onChange={(ev) => { const n = Math.max(0, Math.min(255, Math.floor(Number(ev.target.value) || 0))); setFCondFailX(fCondFailX.map((x, j) => (j === i && x.cond ? { ...x, cond: { ...x.cond, v: n, tiles: undefined }, raw: formatCond({ ...x.cond, v: n, tiles: undefined }) } : x))); }}
+                                    title="Номер тайла спрайта (0–255) — из списка сканера «👾 Спрайты»; правка руками оставляет ОДИН тайл (мультивыбор задаётся кликами в CodeSearch)" />
+                                  {e.cond.tiles && e.cond.tiles.length > 1 && <span className="text-[10px] text-faint" title="Условие собрано мультивыбором в CodeSearch: засчитается, когда ХОТЬ ОДИН из тайлов виден">в коде список: {e.cond.tiles.join('/')}</span>}
                                   <span className="text-[10px] text-faint">виден подряд, с:</span>
                                   <input type="number" min={0} max={60} className="field-in w-14 px-1.5 py-0.5 text-[11px]" value={String(e.cond.holdSec ?? 0)}
                                     onChange={(ev) => { const n = Math.max(0, Math.min(60, Math.round(Number(ev.target.value) || 0))); setFCondFailX(fCondFailX.map((x, j) => (j === i && x.cond ? { ...x, cond: { ...x.cond, holdSec: n }, raw: formatCond({ ...x.cond, holdSec: n }) } : x))); }}

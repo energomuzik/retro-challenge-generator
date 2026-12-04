@@ -294,6 +294,7 @@ export function usePadMouse(active: boolean) {
       lmb: false, rmb: false,
       lmbEl: null as Element | null,
       range: null as HTMLInputElement | null, // v0.172: ползунок, который сейчас тащим
+      selClosed: null as HTMLSelectElement | null, // v0.201: select, чьё меню закрыли НАЖАТИЕМ (клик по нему же не переоткрывает)
       shown: false,
     };
     const place = () => { cur.style.transform = `translate(${st.x - SHIP_HOT_X}px, ${st.y - SHIP_HOT_Y}px)`; }; // v0.176: hotspot — остриё носа корабля, точка клика = кончик носа
@@ -365,6 +366,77 @@ export function usePadMouse(active: boolean) {
       return { target: el, checkbox: false, radio: false };
     };
     const btnMask = () => (st.lmb ? 1 : 0) | (st.rmb ? 2 : 0);
+
+    /* ---------- v0.201: ВЫПАДАЮЩИЕ СПИСКИ <select> — СВОЁ DOM-МЕНЮ ----------
+       Браузер открывает нативный поповер <select> только НАСТОЯЩЕЙ мыши (showPicker
+       без user-активации отказывает) — курсор с джойстика мог навести фокус, но
+       раскрыть список и выбрать пункт не мог (заказчик: «чтобы указатель джо-мыши
+       мог попасть на выпадающее меню, например в CodeSearch»). Теперь клик джой-мыши
+       по <select> открывает СОБСТВЕННОЕ меню (DOM поверх всех окон): пункты —
+       настоящие кнопки, синтетический клик в них попадает, выбор ставит value и шлёт
+       input/change — React onChange срабатывает. Настоящей мышью меню тоже кликается.
+       Закрытие: пункт выбран, клик мимо меню, Escape, select исчез из DOM. */
+    const stSel = { root: null as HTMLDivElement | null, sel: null as HTMLSelectElement | null };
+    const closeSelectMenu = (): void => {
+      if (stSel.root) { try { stSel.root.remove(); } catch { /* noop */ } }
+      stSel.root = null;
+      stSel.sel = null;
+    };
+    const openSelectMenu = (sel: HTMLSelectElement): void => {
+      closeSelectMenu();
+      const r = sel.getBoundingClientRect();
+      if (r.width <= 0 && r.height <= 0) return;
+      const root = document.createElement('div');
+      root.style.cssText =
+        'position:fixed;z-index:2147482000;background:#0b0e1c;border:2px solid #4a58a8;box-shadow:0 10px 30px rgba(0,0,0,0.65);' +
+        'font:12px/1.35 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#d9e0ff;min-width:' + Math.max(150, Math.round(r.width)) + 'px;' +
+        'max-height:min(300px, 42vh);overflow-y:auto;padding:3px;display:flex;flex-direction:column;gap:1px';
+      const cur = sel.selectedIndex;
+      Array.from(sel.options).forEach((o, i) => {
+        if (o.disabled) return;
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = o.textContent ?? o.value;
+        const isCur = i === cur;
+        b.style.cssText =
+          'text-align:left;padding:5px 8px;cursor:pointer;background:' + (isCur ? 'rgba(255,207,63,0.16)' : 'transparent') +
+          ';border:0;color:' + (isCur ? '#ffcf3f' : 'inherit') + ';font:inherit;font-weight:' + (isCur ? '700' : '400') +
+          ';white-space:nowrap;overflow:hidden;text-overflow:ellipsis';
+        b.addEventListener('mouseenter', () => { b.style.background = isCur ? 'rgba(255,207,63,0.16)' : 'rgba(255,207,63,0.09)'; });
+        b.addEventListener('mouseleave', () => { b.style.background = isCur ? 'rgba(255,207,63,0.16)' : 'transparent'; });
+        b.addEventListener('click', () => {
+          if (sel.isConnected && sel.value !== o.value) {
+            sel.value = o.value;
+            fire(sel, 'input', st.x, st.y, 0, 1);
+            fire(sel, 'change', st.x, st.y, 0, 1); // React onChange срабатывает здесь
+            try { sfx.click(); } catch { /* звук не критичен */ }
+          }
+          closeSelectMenu();
+        });
+        root.appendChild(b);
+      });
+      if (!root.childElementCount) return;
+      document.body.appendChild(root);
+      const rr = root.getBoundingClientRect();
+      let top = r.bottom + 2;
+      if (top + rr.height > window.innerHeight - 6) top = Math.max(6, r.top - rr.height - 2); // снизу не влезает — раскрываем вверх
+      root.style.left = Math.max(4, Math.min(r.left, window.innerWidth - rr.width - 4)) + 'px';
+      root.style.top = top + 'px';
+      stSel.root = root;
+      stSel.sel = sel;
+      try { sfx.click(); } catch { /* звук не критичен */ }
+    };
+    /* настоящая мышь/клавиатура — тоже закрывают наше меню (клик мимо, Escape) */
+    const onRealDown = (e: MouseEvent): void => {
+      if (!stSel.root) return;
+      const t = e.target as Node | null;
+      if (t && stSel.root.contains(t)) return;
+      closeSelectMenu();
+    };
+    const onRealKey = (e: KeyboardEvent): void => { if (stSel.root && e.key === 'Escape') closeSelectMenu(); };
+    document.addEventListener('mousedown', onRealDown, true);
+    document.addEventListener('keydown', onRealKey, true);
+
     const moveCursor = () => {
       place();
       const el = elAt(st.x, st.y);
@@ -441,6 +513,7 @@ export function usePadMouse(active: boolean) {
       const inZone = inGameZone(elNow);
       const fieldCanvas = !!elNow.closest('canvas'); // канва карты/редактора под курсором
       setTrigFlag(!inZone && !clicksOff); // над интерфейсом R1/R2 — кнопки мыши (насос их игре не пересылает)
+      if (stSel.sel && !stSel.sel.isConnected) closeSelectMenu(); // v0.201: select исчез из DOM (React пересобрал) — меню без хозяина
 
       /* ---------- v0.172: ЛЕВЫЙ СТИК — ПРОКРУТКА (колёсико мыши) ----------
          Ход стика копится и щёлкает колесом порциями по 100 px (как настоящий
@@ -486,6 +559,10 @@ export function usePadMouse(active: boolean) {
       if (lmbNow && !st.lmb && !inZone && !(clicksOff && fieldCanvas)) {
         const el = elNow;
         st.lmb = true; st.lmbEl = el; markLmb(true);
+        /* v0.201: клик мимо ОТКРЫТОГО меню списка закрывает его (как у настоящей мыши);
+           какой select закрыли — помним: отпускание на нём же НЕ переоткрывает меню */
+        st.selClosed = stSel.root && !stSel.root.contains(el) ? stSel.sel : null;
+        if (st.selClosed) closeSelectMenu();
         /* v0.172: ползунок под курсором — сразу прыгнуть в точку клика (дальше тащится выше) */
         st.range = rangeAt(el);
         if (st.range) {
@@ -515,8 +592,13 @@ export function usePadMouse(active: boolean) {
             fire(inp, 'change', st.x, st.y, 0, 1);
           } else {
             fire(el, 'click', st.x, st.y, 0, 0);
+            /* v0.201: выпадающий список — открываем СВОЁ DOM-меню: нативный поповер браузер
+               открывает только настоящей мышью (showPicker без user-активации отказывает).
+               Пункты меню — кнопки: синтетический клик выбирает, value + input/change
+               доезжают до React onChange. Клик по тому же select НЕ переоткрывает. */
             const sel = el.closest('select') as HTMLSelectElement | null;
-            if (sel) { try { sel.showPicker?.(); } catch { /* без user-активации браузер отказывает */ } }
+            if (sel && sel !== st.selClosed) openSelectMenu(sel);
+            st.selClosed = null;
           }
         }
         if (st.range) { // v0.172: отпустили ползунок — финальное change (даже если увели курсор в сторону)
@@ -548,6 +630,9 @@ export function usePadMouse(active: boolean) {
       padSeen = false; // v0.183: следующий запуск снова «обнаружит пад» и включит мышь по галочке
       autoOffByUs = false; // v0.183: новое состояние страницы — без наследства от прошлого
       try { localStorage.removeItem(TRIG_FLAG_KEY); } catch { /* noop */ } // v0.174: триггеры игре — без ограничений
+      document.removeEventListener('mousedown', onRealDown, true);
+      document.removeEventListener('keydown', onRealKey, true);
+      closeSelectMenu(); // v0.201: окно закрылось — меню списка не переживает его
       cur.remove();
     };
   }, [active]);
