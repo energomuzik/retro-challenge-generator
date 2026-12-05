@@ -1276,12 +1276,22 @@ export default function TaskEditor() {
                             placeholder="RPC1:001AB2C8:u8:eq:3"
                             value={codeIn}
                             onChange={(e) => { setCodeIn(e.target.value); setCodeErr(''); }}
-                            onKeyDown={(e) => { if (e.key === 'Enter') { const c = parseCond(codeIn); if (c) { setFCond({ ...c, latch: fCond?.latch }); sfx.hover(); } else setCodeErr('Не разобрать — нужен код вида RPC1:001AB2C8:u8:eq:3'); } }}
+                            onKeyDown={(e) => { if (e.key === 'Enter') { const c = parseCond(codeIn); if (c) { setFCond({ ...c, latch: fCond?.latch, label: fCond?.label }); sfx.hover(); } else setCodeErr('Не разобрать — нужен код вида RPC1:001AB2C8:u8:eq:3'); } }}
                           />
-                          <GhostBtn small onClick={() => { const c = parseCond(codeIn); if (c) { setFCond({ ...c, latch: fCond?.latch }); setCodeErr(''); sfx.hover(); } else setCodeErr('Не разобрать — нужен код вида RPC1:001AB2C8:u8:eq:3'); }} title="Разобрать код условия (галочка «запомнить выполнение» сохраняется)">Разобрать</GhostBtn>
+                          <GhostBtn small onClick={() => { const c = parseCond(codeIn); if (c) { setFCond({ ...c, latch: fCond?.latch, label: fCond?.label }); setCodeErr(''); sfx.hover(); } else setCodeErr('Не разобрать — нужен код вида RPC1:001AB2C8:u8:eq:3'); }} title="Разобрать код условия (галочка «запомнить выполнение» и подпись для истории сохраняются)">Разобрать</GhostBtn>
                           {fCond && <GhostBtn small onClick={() => { setFCond(null); setCodeIn(''); }} title="Убрать зачёт по коду">{Ic.cross(11)}</GhostBtn>}
                         </div>
                         {codeErr && <p className="text-[10.5px] text-coral">{codeErr}</p>}
+                        {/* v0.202: ПОДПИСЬ УСЛОВИЯ ДЛЯ ИСТОРИИ — когда условие выполнится, в лог партии
+                            уйдёт «…ЗАЧТЕНО ПО КОДУ 🤖: из-за того, что <подпись>» вместо голого «победа» */}
+                        {fCond && (
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="text-[10px] text-faint font-pixel shrink-0">в истории:</span>
+                            <input className="field-in flex-1 min-w-[220px] px-2 py-1 text-[11px]" placeholder="убил босса" value={fCond.label ?? ''}
+                              onChange={(e) => setFCond({ ...fCond, label: e.target.value || undefined })}
+                              title="Подпись для ИСТОРИИ партии: «…получил победу по коду задания №N из-за того, что <подпись>». Примеры: убил босса, собрал жизнь, дошёл до финала" />
+                          </div>
+                        )}
                         {fCond && (
                           <div className="space-y-1.5">
                             <div className="text-[11px] text-teal font-mono break-all">{formatCond(fCond)}</div>
@@ -1361,14 +1371,23 @@ export default function TaskEditor() {
                                   placeholder="RPC1:001AB2C8:u8:eq:3"
                                   value={e.raw}
                                   onChange={(ev) => setFCondX(fCondX.map((x, j) => (j === i ? { ...x, raw: ev.target.value, err: '' } : x)))}
-                                  onKeyDown={(ev) => { if (ev.key === 'Enter') { const c = parseCond(e.raw); setFCondX(fCondX.map((x, j) => (j === i ? { ...x, cond: c ? { ...c, join: e.cond?.join, latch: e.cond?.latch } : c, err: c ? '' : 'Не разобрать — нужен код вида RPC1:001AB2C8:u8:eq:3' } : x))); } }}
+                                  onKeyDown={(ev) => { if (ev.key === 'Enter') { const c = parseCond(e.raw); setFCondX(fCondX.map((x, j) => (j === i ? { ...x, cond: c ? { ...c, join: e.cond?.join, latch: e.cond?.latch, label: e.cond?.label } : c, err: c ? '' : 'Не разобрать — нужен код вида RPC1:001AB2C8:u8:eq:3' } : x))); } }}
                                 />
-                                <GhostBtn small onClick={() => { const c = parseCond(e.raw); setFCondX(fCondX.map((x, j) => (j === i ? { ...x, cond: c ? { ...c, join: e.cond?.join, latch: e.cond?.latch } : c, err: c ? '' : 'Не разобрать — нужен код вида RPC1:001AB2C8:u8:eq:3' } : x))); if (c) sfx.hover(); }} title="Разобрать код условия (переключатель И/ИЛИ и галочка «запомнить» сохраняются)">Разобрать</GhostBtn>
+                                <GhostBtn small onClick={() => { const c = parseCond(e.raw); setFCondX(fCondX.map((x, j) => (j === i ? { ...x, cond: c ? { ...c, join: e.cond?.join, latch: e.cond?.latch, label: e.cond?.label } : c, err: c ? '' : 'Не разобрать — нужен код вида RPC1:001AB2C8:u8:eq:3' } : x))); if (c) sfx.hover(); }} title="Разобрать код условия (переключатель И/ИЛИ, галочка «запомнить» и подпись для истории сохраняются)">Разобрать</GhostBtn>
                                 <label className="flex items-center gap-1 tick-label text-[10px] text-faint cursor-pointer" title="ЗАПОМНИТЬ выполнение этого условия: однажды выполнившись — считается до конца задания (сброс при перезапуске задания)">
                                   <input type="checkbox" checked={!!e.cond?.latch} onChange={(ev) => setFCondX(fCondX.map((x, j) => (j === i && x.cond ? { ...x, cond: { ...x.cond, latch: ev.target.checked } } : x)))} /> запомнить
                                 </label>
                                 <GhostBtn small onClick={() => setFCondX(fCondX.filter((_, j) => j !== i))} title="Убрать это условие победы">{Ic.cross(11)}</GhostBtn>
                               </div>
+                              {/* v0.202: подпись для истории — у каждого доп. условия своя («убил босса», «дошёл до финала») */}
+                              {e.cond && (
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="text-[10px] text-faint font-pixel shrink-0">в истории:</span>
+                                  <input className="field-in flex-1 min-w-[220px] px-2 py-0.5 text-[11px]" placeholder="убил босса" value={e.cond.label ?? ''}
+                                    onChange={(ev) => setFCondX(fCondX.map((x, j) => (j === i && x.cond ? { ...x, cond: { ...x.cond, label: ev.target.value || undefined } } : x)))}
+                                    title="Подпись для ИСТОРИИ партии: когда цепочка условий выполнится, в логе будет «…ЗАЧТЕНО ПО КОДУ 🤖: из-за того, что <подпись>» (берётся подпись выполненного условия)" />
+                                </div>
+                              )}
                               {/* v0.198: у спрайтового условия (op 'oam') — свои поля: страница/тайл/сколько секунд виден */}
                               {e.cond?.op === 'oam' && (
                                 <div className="flex items-center gap-1.5 flex-wrap">
@@ -1413,12 +1432,21 @@ export default function TaskEditor() {
                             placeholder="RPC1:001AB2C8:u8:le:0"
                             value={codeFailIn}
                             onChange={(e) => { setCodeFailIn(e.target.value); setCodeFailErr(''); }}
-                            onKeyDown={(e) => { if (e.key === 'Enter') { const c = parseCond(codeFailIn); if (c) { setFCondFail({ ...c, latch: fCondFail?.latch }); sfx.hover(); } else setCodeFailErr('Не разобрать — нужен код вида RPC1:001AB2C8:u8:eq:3'); } }}
+                            onKeyDown={(e) => { if (e.key === 'Enter') { const c = parseCond(codeFailIn); if (c) { setFCondFail({ ...c, latch: fCondFail?.latch, label: fCondFail?.label }); sfx.hover(); } else setCodeFailErr('Не разобрать — нужен код вида RPC1:001AB2C8:u8:eq:3'); } }}
                           />
-                          <GhostBtn small onClick={() => { const c = parseCond(codeFailIn); if (c) { setFCondFail({ ...c, latch: fCondFail?.latch }); setCodeFailErr(''); sfx.hover(); } else setCodeFailErr('Не разобрать — нужен код вида RPC1:001AB2C8:u8:eq:3'); }} title="Разобрать код условия (галочка «запомнить выполнение» сохраняется)">Разобрать</GhostBtn>
+                          <GhostBtn small onClick={() => { const c = parseCond(codeFailIn); if (c) { setFCondFail({ ...c, latch: fCondFail?.latch, label: fCondFail?.label }); setCodeFailErr(''); sfx.hover(); } else setCodeFailErr('Не разобрать — нужен код вида RPC1:001AB2C8:u8:eq:3'); }} title="Разобрать код условия (галочка «запомнить выполнение» и подпись для истории сохраняются)">Разобрать</GhostBtn>
                           {fCondFail && <GhostBtn small onClick={() => { setFCondFail(null); setCodeFailIn(''); }} title="Убрать поражение по коду">{Ic.cross(11)}</GhostBtn>}
                         </div>
                         {codeFailErr && <p className="text-[10.5px] text-coral">{codeFailErr}</p>}
+                        {/* v0.202: подпись поражения для истории — «…ПОРАЖЕНИЕ ПО КОДУ 🤖: из-за того, что <подпись>» */}
+                        {fCondFail && (
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="text-[10px] text-faint font-pixel shrink-0">в истории:</span>
+                            <input className="field-in flex-1 min-w-[220px] px-2 py-1 text-[11px]" placeholder="потерял жизнь" value={fCondFail.label ?? ''}
+                              onChange={(e) => setFCondFail({ ...fCondFail, label: e.target.value || undefined })}
+                              title="Подпись для ИСТОРИИ партии: «…получил поражение по коду задания №N из-за того, что <подпись>». Примеры: потерял жизнь, собрал жизнь, потерял континуум, не туда зашёл" />
+                          </div>
+                        )}
                         {fCondFail && (
                           <div className="space-y-1.5">
                             <div className="text-[11px] text-coral font-mono break-all">{formatCond(fCondFail)}</div>
@@ -1498,14 +1526,23 @@ export default function TaskEditor() {
                                   placeholder="RPC1:001AB2C8:u8:gt:0"
                                   value={e.raw}
                                   onChange={(ev) => setFCondFailX(fCondFailX.map((x, j) => (j === i ? { ...x, raw: ev.target.value, err: '' } : x)))}
-                                  onKeyDown={(ev) => { if (ev.key === 'Enter') { const c = parseCond(e.raw); setFCondFailX(fCondFailX.map((x, j) => (j === i ? { ...x, cond: c ? { ...c, join: e.cond?.join, latch: e.cond?.latch } : c, err: c ? '' : 'Не разобрать — нужен код вида RPC1:001AB2C8:u8:eq:3' } : x))); } }}
+                                  onKeyDown={(ev) => { if (ev.key === 'Enter') { const c = parseCond(e.raw); setFCondFailX(fCondFailX.map((x, j) => (j === i ? { ...x, cond: c ? { ...c, join: e.cond?.join, latch: e.cond?.latch, label: e.cond?.label } : c, err: c ? '' : 'Не разобрать — нужен код вида RPC1:001AB2C8:u8:eq:3' } : x))); } }}
                                 />
-                                <GhostBtn small onClick={() => { const c = parseCond(e.raw); setFCondFailX(fCondFailX.map((x, j) => (j === i ? { ...x, cond: c ? { ...c, join: e.cond?.join, latch: e.cond?.latch } : c, err: c ? '' : 'Не разобрать — нужен код вида RPC1:001AB2C8:u8:eq:3' } : x))); if (c) sfx.hover(); }} title="Разобрать код условия (переключатель И/ИЛИ и галочка «запомнить» сохраняются)">Разобрать</GhostBtn>
+                                <GhostBtn small onClick={() => { const c = parseCond(e.raw); setFCondFailX(fCondFailX.map((x, j) => (j === i ? { ...x, cond: c ? { ...c, join: e.cond?.join, latch: e.cond?.latch, label: e.cond?.label } : c, err: c ? '' : 'Не разобрать — нужен код вида RPC1:001AB2C8:u8:eq:3' } : x))); if (c) sfx.hover(); }} title="Разобрать код условия (переключатель И/ИЛИ, галочка «запомнить» и подпись для истории сохраняются)">Разобрать</GhostBtn>
                                 <label className="flex items-center gap-1 tick-label text-[10px] text-faint cursor-pointer" title="ЗАПОМНИТЬ выполнение этого условия: однажды выполнившись — считается до конца задания (сброс при перезапуске задания)">
                                   <input type="checkbox" checked={!!e.cond?.latch} onChange={(ev) => setFCondFailX(fCondFailX.map((x, j) => (j === i && x.cond ? { ...x, cond: { ...x.cond, latch: ev.target.checked } } : x)))} /> запомнить
                                 </label>
                                 <GhostBtn small onClick={() => setFCondFailX(fCondFailX.filter((_, j) => j !== i))} title="Убрать это условие поражения">{Ic.cross(11)}</GhostBtn>
                               </div>
+                              {/* v0.202: подпись для истории — у каждого условия своя («потерял жизнь», «не туда зашёл») */}
+                              {e.cond && (
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="text-[10px] text-faint font-pixel shrink-0">в истории:</span>
+                                  <input className="field-in flex-1 min-w-[220px] px-2 py-0.5 text-[11px]" placeholder="потерял жизнь" value={e.cond.label ?? ''}
+                                    onChange={(ev) => setFCondFailX(fCondFailX.map((x, j) => (j === i && x.cond ? { ...x, cond: { ...x.cond, label: ev.target.value || undefined } } : x)))}
+                                    title="Подпись для ИСТОРИИ партии: когда это условие провалит задание, в логе будет «…ПОРАЖЕНИЕ ПО КОДУ 🤖: из-за того, что <подпись>» (берётся подпись сработавшего условия)" />
+                                </div>
+                              )}
                               {/* v0.198: у спрайтового условия (op 'oam') — свои поля: страница/тайл/сколько секунд виден */}
                               {e.cond?.op === 'oam' && (
                                 <div className="flex items-center gap-1.5 flex-wrap">

@@ -836,22 +836,30 @@ export default function GameScreen() {
         const fireFail = () => {
           codeFailFiredRef.current = key;
           failStreakRef.current = 0;
-          if (chCodeF && ch) dispatch({ t: 'reloadSave', id: me, byCode: true });
-          else if (qCodeF && myQJob) { sfx.shock(); dispatch({ t: 'qJobDone', id: me, cellIdx: myQJob.cellIdx, win: false, byCode: true }); } // v0.192: проигрыш = разряд тока
-          else if (rCodeF && myJob) { sfx.shock(); dispatch({ t: 'rubgJobDone', id: me, cellIdx: myJob.cellIdx, win: false, byCode: true }); }
-          else if (qJobOn && myQJob) { sfx.shock(); dispatch({ t: 'qJobDone', id: me, cellIdx: myQJob.cellIdx, win: false, byCode: true }); } // v0.197: провал по доп. условию
-          else if (rJobOn && myJob) { sfx.shock(); dispatch({ t: 'rubgJobDone', id: me, cellIdx: myJob.cellIdx, win: false, byCode: true }); }
-          else if (chPlaying && ch) dispatch({ t: 'reloadSave', id: me, byCode: true });
+          /* v0.202: ПОДПИСЬ ДЛЯ ИСТОРИИ — метка условия, из-за которого провал: сначала метка
+             основного условия поражения, затем ЛЮБОГО выполненного доп. (латч тоже считается) */
+          const xl = xf.find((c, i) => c.label && (failXSettled[i] || extraFailStRef.current[i]?.latched))?.label;
+          const label = activeFail?.label ?? xl;
+          if (chCodeF && ch) dispatch({ t: 'reloadSave', id: me, byCode: true, label });
+          else if (qCodeF && myQJob) { sfx.shock(); dispatch({ t: 'qJobDone', id: me, cellIdx: myQJob.cellIdx, win: false, byCode: true, label }); } // v0.192: проигрыш = разряд тока
+          else if (rCodeF && myJob) { sfx.shock(); dispatch({ t: 'rubgJobDone', id: me, cellIdx: myJob.cellIdx, win: false, byCode: true, label }); }
+          else if (qJobOn && myQJob) { sfx.shock(); dispatch({ t: 'qJobDone', id: me, cellIdx: myQJob.cellIdx, win: false, byCode: true, label }); } // v0.197: провал по доп. условию
+          else if (rJobOn && myJob) { sfx.shock(); dispatch({ t: 'rubgJobDone', id: me, cellIdx: myJob.cellIdx, win: false, byCode: true, label }); }
+          else if (chPlaying && ch) dispatch({ t: 'reloadSave', id: me, byCode: true, label });
         };
         const fireWin = () => {
           codeFiredRef.current = key;
           winStreakRef.current = 0;
-          if (chCode && ch) dispatch({ t: 'declareDone', id: me, byCode: true });
-          else if (qCode && myQJob) dispatch({ t: 'qJobDone', id: me, cellIdx: myQJob.cellIdx, win: true, byCode: true });
-          else if (rCode && myJob) dispatch({ t: 'rubgJobDone', id: me, cellIdx: myJob.cellIdx, win: true, byCode: true });
-          else if (qJobOn && myQJob) dispatch({ t: 'qJobDone', id: me, cellIdx: myQJob.cellIdx, win: true, byCode: true }); // v0.197: зачёт по доп. условиям
-          else if (rJobOn && myJob) dispatch({ t: 'rubgJobDone', id: me, cellIdx: myJob.cellIdx, win: true, byCode: true });
-          else if (chPlaying && ch) dispatch({ t: 'declareDone', id: me, byCode: true });
+          /* v0.202: ПОДПИСЬ ДЛЯ ИСТОРИИ — метка условия, из-за которого зачёт: метка основного
+             кода, иначе метка любого выполненного доп. условия победы (латч тоже считается) */
+          const xl = xw.find((c, i) => c.label && (winXSettled[i] || extraWinStRef.current[i]?.latched))?.label;
+          const label = activeCode?.label ?? xl;
+          if (chCode && ch) dispatch({ t: 'declareDone', id: me, byCode: true, label });
+          else if (qCode && myQJob) dispatch({ t: 'qJobDone', id: me, cellIdx: myQJob.cellIdx, win: true, byCode: true, label });
+          else if (rCode && myJob) dispatch({ t: 'rubgJobDone', id: me, cellIdx: myJob.cellIdx, win: true, byCode: true, label });
+          else if (qJobOn && myQJob) dispatch({ t: 'qJobDone', id: me, cellIdx: myQJob.cellIdx, win: true, byCode: true, label }); // v0.197: зачёт по доп. условиям
+          else if (rJobOn && myJob) dispatch({ t: 'rubgJobDone', id: me, cellIdx: myJob.cellIdx, win: true, byCode: true, label });
+          else if (chPlaying && ch) dispatch({ t: 'declareDone', id: me, byCode: true, label });
         };
         const winXSettled: boolean[] = new Array(xw.length).fill(false);
         const failXSettled: boolean[] = new Array(xf.length).fill(false);

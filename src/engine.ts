@@ -40,8 +40,8 @@ export type Action =
   | { t: 'startTask'; id: string }
   | { t: 'togglePause'; id: string }
   | { t: 'token'; id: string; tokenImg: string | null; tokenId?: string; tokenSize?: number }
-  | { t: 'reloadSave'; id: string; byCode?: boolean } // v0.68 byCode: автоперезапуск по УСЛОВИЮ ПОРАЖЕНИЯ (CodeSearch) — игрок проиграл в роме
-  | { t: 'declareDone'; id: string; byCode?: boolean; byTimer?: boolean } // v0.68 byCode: засчитано АВТОМАТИЧЕСКИ по памяти эмулятора (условие CodeSearch из задания); v0.187 byTimer: зачтено ТАЙМЕРОМ автопрохождения — время вышло, победа без голосования
+  | { t: 'reloadSave'; id: string; byCode?: boolean; label?: string } // v0.68 byCode: автоперезапуск по УСЛОВИЮ ПОРАЖЕНИЯ (CodeSearch) — игрок проиграл в роме; v0.202 label: подпись условия для истории
+  | { t: 'declareDone'; id: string; byCode?: boolean; byTimer?: boolean; label?: string } // v0.68 byCode: засчитано АВТОМАТИЧЕСКИ по памяти эмулятора (условие CodeSearch из задания); v0.187 byTimer: зачтено ТАЙМЕРОМ автопрохождения — время вышло, победа без голосования; v0.202 label: подпись условия для истории
   | { t: 'approve'; id: string }
   | { t: 'violate'; id: string }
   | { t: 'skip'; id: string; instant: boolean; spentMs: number; loads: number; resource?: 'time' | 'tries' | 'coins' }
@@ -65,7 +65,7 @@ export type Action =
   | { t: 'maplessFinish'; id: string } // БЕЗ КАРТЫ: все матчи сыграны — хост завершает партию победой (после анимаций)
   | { t: 'rubgJump'; id: string; x: number; y: number } // RUBG: прыжок из самолёта в точку (x,y — под самолётом в момент нажатия)
   | { t: 'rubgTick'; id: string } // RUBG: тик хоста (~1 с): фазы зоны, урон вне зоны, форс-высадка, финал
-  | { t: 'rubgJobDone'; id: string; cellIdx: number; win: boolean; byCode?: boolean; byTimer?: boolean } // RUBG: игрок сам закрыл ЛИЧНОЕ задание (доверие): win — победа (+HP+лут), false — поражение (−HP); v0.68 byCode — зачтено по памяти (условие CodeSearch); v0.187 byTimer — победа по ТАЙМЕРУ автопрохождения
+  | { t: 'rubgJobDone'; id: string; cellIdx: number; win: boolean; byCode?: boolean; byTimer?: boolean; label?: string } // RUBG: игрок сам закрыл ЛИЧНОЕ задание (доверие): win — победа (+HP+лут), false — поражение (−HP); v0.68 byCode — зачтено по памяти (условие CodeSearch); v0.187 byTimer — победа по ТАЙМЕРУ автопрохождения; v0.202 label — подпись условия для истории
   | { t: 'rubgJobLeave'; id: string; cellIdx: number } // RUBG: игрок ушёл из личного задания без последствий
   | { t: 'rubgUseItem'; id: string; itemId: string } // RUBG: использовать хилку (+HP)
   | { t: 'rubgShoot'; id: string; itemId: string; targetId: string } // RUBG: выстрел по цели (играющему — 100%, идущему — шанс от расстояния); все видят летящую пулю
@@ -78,7 +78,7 @@ export type Action =
   | { t: 'rubgStopThief'; id: string } // RUBG: жертва нажала «Остановить вора» (кулаул 15 с)
   | { t: 'rubgStealth'; id: string } // RUBG: активировать стелс (сгорает карта стелса)
   | { t: 'rubgBelt'; id: string; itemId: string; on: boolean } // RUBG: надеть/снять предмет с ПОЯСА (на поясе макс. 3 — только они имеют кнопки действий; пояс не воруется)
-  | { t: 'qJobDone'; id: string; cellIdx: number; win: boolean; byCode?: boolean; force?: boolean; byTimer?: boolean } // QUEST: игрок закрыл ЛИЧНОЕ задание (доверие): победа — награда и прогресс, поражение — плата и счётчик провалов; v0.68 byCode — зачтено по памяти (условие CodeSearch); v0.139 force — поражение по ТАЙМЕРУ даже у codeOnly (FRENDY: перезапуска нет); v0.187 byTimer — победа по ТАЙМЕРУ автопрохождения
+  | { t: 'qJobDone'; id: string; cellIdx: number; win: boolean; byCode?: boolean; force?: boolean; byTimer?: boolean; label?: string } // QUEST: игрок закрыл ЛИЧНОЕ задание (доверие): победа — награда и прогресс, поражение — плата и счётчик провалов; v0.68 byCode — зачтено по памяти (условие CodeSearch); v0.139 force — поражение по ТАЙМЕРУ даже у codeOnly (FRENDY: перезапуска нет); v0.187 byTimer — победа по ТАЙМЕРУ автопрохождения; v0.202 label — подпись условия для истории
   | { t: 'qJobLeave'; id: string; cellIdx: number } // QUEST: игрок ушёл из личного задания — v0.101: УЙТИ = ПОРАЖЕНИЕ (те же последствия, что win:false). v0.104: и в БОГАЧЕ (= пропуск)
   | { t: 'qPick'; id: string; cellIdx: number; v: number } // v0.104 БОГАЧ: ПЕРВЫЙ вошедший выбрал вариант задания ячейки — задание становится ЕДИНЫМ для всех
   | { t: 'qRestart'; id: string; cellIdx: number } // v0.106 VERSUS: платный ПЕРЕЗАПУСК задания — 1 бронза (траты идут в зачёт пропуска)
@@ -2129,7 +2129,7 @@ export function applyAction(s0: GameSession, a: Action, map: GameMap, opts: Game
             p.hp = Math.max(0, (p.hp ?? RUBG_HP_MAX) - dmgEff);
             hits++;
           }
-          if (hits > 0) log(`😈 ФРЕНДИ УЛЬТРА бьёт лапами ВСЕХ рядом: −${dmgEff}% HP${hits > 1 ? ` — зацепил ${hits} фишек!` : ''}`);
+          if (hits > 0) log(`😈 ФРЕНДИ УЛЬТРА бьёт перчаткой ВСЕХ рядом: −${dmgEff}% HP${hits > 1 ? ` — зацепил ${hits} фишек!` : ''}`); // v0.202: заказчик просил «перчаткой» вместо старого слова — как в обычном ударе v0.200
           checkElim();
         } else {
           const energ = (f.energeticUntil?.[tgt.id] ?? 0) > now;
@@ -3708,11 +3708,11 @@ export function applyAction(s0: GameSession, a: Action, map: GameMap, opts: Game
         const kind = rubgRandomKind();
         rubgGiveItem(p, kind); // на пояс, если есть слот (макс. 3), иначе в общий инвентарь
         s.captured[a.cellIdx] = p.id; // мгновенный хозяин ячейки (своё задание в RUBG не предлагается)
-        log(`🏆 ${p.name} ПРОШЁЛ задание №${a.cellIdx + 1}${a.byCode ? ' — ЗАЧТЕНО ПО КОДУ 🤖' : a.byTimer ? ' — ПО ТАЙМЕРУ АВТОПРОХОЖДЕНИЯ ⏱' : ''}: +${stake.winH}% HP, трофей ${RUBG_ITEMS[kind].icon} ${RUBG_ITEMS[kind].name} — HP ${p.hp}%`);
+        log(`🏆 ${p.name} ПРОШЁЛ задание №${a.cellIdx + 1}${a.byCode ? ` — ЗАЧТЕНО ПО КОДУ 🤖${a.label ? ` (из-за того, что ${a.label})` : ''}` : a.byTimer ? ' — ПО ТАЙМЕРУ АВТОПРОХОЖДЕНИЯ ⏱' : ''}: +${stake.winH}% HP, трофей ${RUBG_ITEMS[kind].icon} ${RUBG_ITEMS[kind].name} — HP ${p.hp}%`);
       } else {
         const stake = taskStakeOf(a.cellIdx);
         p.hp = Math.max(0, (p.hp ?? RUBG_HP_MAX) - stake.loseH);
-        log(`💢 ${p.name} проиграл задание №${a.cellIdx + 1}${a.byCode ? ' — ПОРАЖЕНИЕ ПО КОДУ 🤖' : ''}: −${stake.loseH}% HP — HP ${p.hp}%`);
+        log(`💢 ${p.name} проиграл задание №${a.cellIdx + 1}${a.byCode ? ` — ПОРАЖЕНИЕ ПО КОДУ 🤖${a.label ? ` (из-за того, что ${a.label})` : ''}` : ''}: −${stake.loseH}% HP — HP ${p.hp}%`);
       }
       checkElim();
       break;
@@ -4193,21 +4193,25 @@ export function applyAction(s0: GameSession, a: Action, map: GameMap, opts: Game
             fw.wonTasks = fw.wonTasks ?? [];
             if (!fw.wonTasks.includes(wonTask)) fw.wonTasks.push(wonTask);
           }
+          /* v0.202: номер задания для истории — номер КАРТРИДЖА-задания, а личное задание
+             Френди (после поимки) нумеруется номером ячейки; подпись условия — «из-за того, что …» */
+          const taskNo = (wonTask !== null ? wonTask : a.cellIdx) + 1;
+          const codeLbl = a.byCode && a.label ? ` (из-за того, что ${a.label})` : '';
           if (repeatWin) {
             /* v0.146: обычная награда за победу — иногда энергетик (15%), иначе аптечка/кофе.
                v0.148: на ПОВТОРНОЙ победе врут только аптечка с малым шансом (20%) — фарм
                предметов на одной и той же игре закрыт. */
             if (Math.random() < 0.2) {
               rubgGiveItem(p, 'medkit');
-              log(`🏆 ${p.name} ПРОШЁЛ задание${a.byCode ? ' — ЗАЧТЕНО ПО КОДУ 🤖' : ''} ПОВТОРНО: это задание УЖЕ ПОБЕЖДАЛИ, из награды выпала только 🧰 АПТЕЧКА (повезло!)`);
+              log(`🏆 ${p.name} ПРОШЁЛ задание №${taskNo}${a.byCode ? ' — ЗАЧТЕНО ПО КОДУ 🤖' : ''}${codeLbl} ПОВТОРНО: это задание УЖЕ ПОБЕЖДАЛИ, из награды выпала только 🧰 АПТЕЧКА (повезло!)`);
             } else {
-              log(`🏆 ${p.name} ПРОШЁЛ задание${a.byCode ? ' — ЗАЧТЕНО ПО КОДУ 🤖' : ''} ПОВТОРНО: за уже побеждённое задание предметов БОЛЬШЕ НЕ ДАЮТ (фарм закрыт!)`);
+              log(`🏆 ${p.name} ПРОШЁЛ задание №${taskNo}${a.byCode ? ' — ЗАЧТЕНО ПО КОДУ 🤖' : ''}${codeLbl} ПОВТОРНО: за уже побеждённое задание предметов БОЛЬШЕ НЕ ДАЮТ (фарм закрыт!)`);
             }
           } else {
             const roll = Math.random();
             const kind: RubgItemKind = roll < 0.15 ? 'energetic' : roll < 0.6 ? 'medkit' : 'coffee';
             rubgGiveItem(p, kind);
-            log(`🏆 ${p.name} ПРОШЁЛ задание${a.byCode ? ' — ЗАЧТЕНО ПО КОДУ 🤖' : ''}: награда ${RUBG_ITEMS[kind].icon} ${RUBG_ITEMS[kind].name}${kind === 'coffee' ? ' — иммунитет к ПОИМКЕ Френди на 5 минут (активируй в инвентаре!)' : kind === 'energetic' ? ' — иммунитет к УДАРАМ Френди на 20 секунд (v0.147, активируй в инвентаре!)' : ' — лечит +25% HP'}`);
+            log(`🏆 ${p.name} ПРОШЁЛ задание №${taskNo}${a.byCode ? ' — ЗАЧТЕНО ПО КОДУ 🤖' : ''}${codeLbl}: награда ${RUBG_ITEMS[kind].icon} ${RUBG_ITEMS[kind].name}${kind === 'coffee' ? ' — иммунитет к ПОИМКЕ Френди на 5 минут (активируй в инвентаре!)' : kind === 'energetic' ? ' — иммунитет к УДАРАМ Френди на 20 секунд (v0.147, активируй в инвентаре!)' : ' — лечит +25% HP'}`);
           }
           /* v0.144: ПРИСТАВКА ПОБЕЖДЕНА — вставленный в неё КАРТРИДЖ ПЕРЕХОДИТ В РЮКЗАК
              победителя (его и жгут в печи, либо вставляют в другую пустую приставку);
@@ -4223,7 +4227,7 @@ export function applyAction(s0: GameSession, a: Action, map: GameMap, opts: Game
             log(`📦 Приставка №${a.cellIdx + 1} пуста — картриджа в ней не было`);
           }
         } else {
-          questDefeatApply(p, a.cellIdx, a.byCode);
+          questDefeatApply(p, a.cellIdx, a.byCode, a.byCode && a.label ? `: из-за того, что ${a.label}` : undefined); // v0.202: подпись поражения в истории
         }
         checkElim();
         break;
@@ -4312,7 +4316,7 @@ export function applyAction(s0: GameSession, a: Action, map: GameMap, opts: Game
           } else {
             bogachPayTo(p, bogachSkipPrice(p, a.cellIdx), a.cellIdx, 'поражение в задании (= пропуск)');
           }
-          log(`💢 ${p.name} проиграл задание${a.byCode ? ' — ПОРАЖЕНИЕ ПО КОДУ 🤖' : ''}`);
+          log(`💢 ${p.name} проиграл задание №${a.cellIdx + 1}${a.byCode ? ` — ПОРАЖЕНИЕ ПО КОДУ 🤖${a.label ? ` (из-за того, что ${a.label})` : ''}` : ''}`); // v0.202: № и подпись (богач)
           bogachJobWait(p, a.cellIdx);
           bogachReleaseIfAllSkipped(a.cellIdx);
         }
@@ -4356,9 +4360,9 @@ export function applyAction(s0: GameSession, a: Action, map: GameMap, opts: Game
           if (bdef) log(`👹 Босс «${bdef.name}» ПОБЕЖДЕН игроком ${p.name}!`);
         }
         const tkw = cellTaskOf(s, map, a.cellIdx);
-        log(`🏆 ${p.name} ПРОШЁЛ задание «${(tkw?.title ?? `№${a.cellIdx + 1}`).slice(0, 30)}»${a.byCode ? ' — ЗАЧТЕНО ПО КОДУ 🤖' : ''} — всего выполнено: ${done.length}`);
+        log(`🏆 ${p.name} ПРОШЁЛ задание №${a.cellIdx + 1} «${(tkw?.title ?? `№${a.cellIdx + 1}`).slice(0, 30)}»${a.byCode ? ` — ЗАЧТЕНО ПО КОДУ 🤖${a.label ? ` (из-за того, что ${a.label})` : ''}` : ''} — всего выполнено: ${done.length}`);
       } else {
-        questDefeatApply(p, a.cellIdx, a.byCode);
+        questDefeatApply(p, a.cellIdx, a.byCode, a.byCode && a.label ? `: из-за того, что ${a.label}` : undefined); // v0.202: подпись поражения в истории
       }
       checkElim(); // v0.101: как раньше — и после победы тоже (helper вызывает его только на поражении)
       break;
@@ -5088,7 +5092,7 @@ export function applyAction(s0: GameSession, a: Action, map: GameMap, opts: Game
         ch.reloadId++;
         if (ch.paused) ch.paused = false;
         log(a.byCode
-          ? `💀 ${p.name}: ПОРАЖЕНИЕ ПО КОДУ 🤖 — задание перезапущено автоматически`
+          ? `💀 ${p.name}: ПОРАЖЕНИЕ ПО КОДУ 🤖${a.label ? ` (из-за того, что ${a.label})` : ''} — задание перезапущено автоматически`
           : `↻ ${p.name}: перезапуск задания (${ch.mode === 'hp' ? 'HP — без списаний' : 'монеты — без списаний'})`);
         break;
       }
@@ -5135,7 +5139,7 @@ export function applyAction(s0: GameSession, a: Action, map: GameMap, opts: Game
       ch.approvals = [p.id];
       ch.violations = [];
       log(a.byCode
-        ? `🤖 ${p.name}: условие ПО КОДУ выполнено — задание засчитано автоматически (нужно подтверждение)`
+        ? `🤖 ${p.name}: условие ПО КОДУ выполнено${a.label ? ` (из-за того, что ${a.label})` : ''} — задание засчитано автоматически (нужно подтверждение)`
         : `✋ ${p.name}: «Задание выполнено!» — нужно подтверждение`);
       break;
     }
