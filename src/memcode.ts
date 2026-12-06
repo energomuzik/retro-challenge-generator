@@ -130,9 +130,15 @@ export const parseHex = (s: string): number | null => {
  *  («RPC1:00000200:u8:oam:66>3» — тайл 66 виден 3 с подряд), join/latch не
  *  сериализуются — они живут в объекте условия внутри карты.
  *  v0.201: МУЛЬТИВЫБОР СПРАЙТОВ — у op 'oam' с tiles (2+ тайла) значение пишется
- *  списком через «+»: «RPC1:00000200:u8:oam:66+71+80» (хоть один виден). */
-export const oamVal = (c: MemCond): string =>
-  c.op === 'oam' && c.tiles && c.tiles.length > 1 ? c.tiles.join('+') : String(c.v);
+ *  списком через «+»: «RPC1:00000200:u8:oam:66+71+80» (хоть один виден).
+ *  v0.203: УСЛОВИЕ-РАСПОЛОЖЕНИЕ — точки «тайл@X.Y» («…:oam:222@121.65+230@142.65»):
+ *  ВСЕ точки должны стоять на своих местах (И); точка без координат = «виден где
+ *  угодно». Разделитель координат «.» — запятую и пробел разбивает общий сплит. */
+export const oamVal = (c: MemCond): string => {
+  if (c.op !== 'oam') return String(c.v);
+  if (c.spots && c.spots.length) return c.spots.map((s) => (s.x === undefined || s.y === undefined ? String(s.tile) : `${s.tile}@${s.x}.${s.y}`)).join('+');
+  return c.tiles && c.tiles.length > 1 ? c.tiles.join('+') : String(c.v);
+};
 
 export const formatCond = (c: MemCond): string => c.then
   ? `${CODE_PREFIX}:${hex8(c.a)}:${c.t}:${c.op}:${oamVal(c)}>${formatCond(c.then)}>${c.holdSec ?? 0}`
@@ -170,8 +176,23 @@ export function parseCond(s: string): MemCond | null {
   /* v0.201: спрайтовое условие со СПИСКОМ тайлов («66+71+80») — валидируем каждый,
      дубликаты убираем, порядок сохраняем (как кликали); один тайл = как раньше.
      ВЕТКА ДО Number.isFinite: у списка v = '66+71+80' не число — иначе NaN вернул бы null. */
-  if (op === 'oam' && parts[4].includes('+')) {
+  if (op === 'oam' && (parts[4].includes('+') || parts[4].includes('@'))) {
     const seg = parts[4].split('+');
+    /* v0.203: точки «222@121.65» — условие-расположение (ВСЕ точки на своих местах);
+       в смешанной строке «222@121.65+80» тайл без @ = «виден где угодно». */
+    if (seg.some((x) => x.includes('@'))) {
+      const spots: { tile: number; x?: number; y?: number }[] = [];
+      for (const x of seg) {
+        const m = /^(\d+)@(\d+)\.(\d+)$/.exec(x);
+        if (m) spots.push({ tile: Math.min(255, Math.floor(Number(m[1]))), x: Math.min(255, Math.floor(Number(m[2]))), y: Math.min(255, Math.floor(Number(m[3]))) });
+        else if (/^\d+$/.test(x)) spots.push({ tile: Math.min(255, Math.floor(Number(x))) });
+        else return null;
+      }
+      /* дедуп по тайлу+координатам (двойная протяжка одной рамки не удваивает условие) */
+      const dd: { tile: number; x?: number; y?: number }[] = [];
+      for (const s of spots) if (!dd.some((d2) => d2.tile === s.tile && d2.x === s.x && d2.y === s.y)) dd.push(s);
+      return { a, t, op, v: dd[0].tile, spots: dd };
+    }
     if (!seg.every((x) => /^\d+$/.test(x))) return null;
     const tiles = [...new Set(seg.map((x) => Math.min(255, Math.floor(Number(x)))))];
     return { a, t, op, v: tiles[0], tiles };
@@ -189,9 +210,30 @@ export const OP_LABEL: Record<CodeOp, string> = { eq: '=', ne: '≠', gt: '>', l
    у которого Y ≤ 0xDF (игры прячут неиспользуемые спрайты за нижней границей, Y ≥ 0xEF).
    Адрес a — начало OAM-таблицы В ПАМЯТИ ЯДРА (смещение в куче WASM — у каждого ядра
    своё; его находит сканер «👾 Спрайты» в CodeSearch). Работает для NES-ромов.
-   v0.201: тайл может быть СПИСКОМ (мультивыбор одним условием) — ХОТЬ ОДИН виден. */
-export const oamHit = (heap: Uint8Array, base: number, tile: number | number[]): boolean => {
-  const want = Array.isArray(tile) ? tile : [tile];
+   v0.201: тайл может быть СПИСКОМ (мультивыбор одним условием) — ХОТЬ ОДИН виден.
+   v0.203: условие-РАСПОЛОЖЕНИЕ — MemCond со spots: КАЖДАЯ точка «тайл@X.Y» должна
+   стоять на своём месте (нужна OAM-запись с тем тайлом и ТЕМИ X,Y — И); точка без
+   координат = тайл виден где угодно. Принимает MemCond | тайл | список тайлов. */
+export const oamHit = (heap: Uint8Array, base: number, cond: number | number[] | MemCond): boolean => {
+  /* v0.203: расположение — ВСЕ точки на местах */
+  if (cond && typeof cond === 'object' && !Array.isArray(cond) && cond.spots && cond.spots.length) {
+    return cond.spots.every((s) => {
+      for (let i = 0; i < 64; i++) {
+        const o = base + i * 4;
+        if (o + 3 >= heap.length) return false;
+        if (heap[o] > 0xdf || heap[o + 1] !== s.tile) continue;
+        if (s.x !== undefined && heap[o + 3] !== s.x) continue;
+        if (s.y !== undefined && heap[o] !== s.y) continue;
+        return true;
+      }
+      return false;
+    });
+  }
+  const want: number[] = Array.isArray(cond)
+    ? cond
+    : typeof cond === 'object'
+      ? (cond.tiles ?? [cond.v])
+      : [cond];
   for (let i = 0; i < 64; i++) {
     const o = base + i * 4;
     if (o + 3 >= heap.length) return false;
@@ -204,10 +246,17 @@ export const oamHit = (heap: Uint8Array, base: number, tile: number | number[]):
  *  v0.195: двухфазное — «сначала …, а ЗАТЕМ … (продержавшись N с)».
  *  v0.198: спрайтовое условие и однофазное удержание; латч «запомнить выполнение». */
 export const memCondText = (c: MemCond) => {
-  const tilesLbl = (x: MemCond): string =>
-    x.op === 'oam' && x.tiles && x.tiles.length > 1 ? ` тайлы ${x.tiles.join('/')}` : ` тайл ${x.v}`;
+  const tilesLbl = (x: MemCond): string => {
+    if (x.op !== 'oam') return '';
+    if (x.spots && x.spots.length) {
+      const pt = (s: { tile: number; x?: number; y?: number }) =>
+        s.x === undefined || s.y === undefined ? `тайл ${s.tile} (где угодно)` : `тайл ${s.tile} в (${s.x},${s.y})`;
+      return ` расположение спрайтов: ${x.spots.map(pt).join(', ')} — ВСЕ на своих местах`;
+    }
+    return x.tiles && x.tiles.length > 1 ? ` тайлы ${x.tiles.join('/')}` : ` тайл ${x.v}`;
+  };
   const one = (x: MemCond) => x.op === 'oam'
-    ? `спрайт NES на экране:${tilesLbl(x)} (OAM 0x${hex8(x.a)}) — хоть один виден`
+    ? `спрайт NES на экране:${tilesLbl(x)} (OAM 0x${hex8(x.a)})${x.spots && x.spots.length ? '' : ' — хоть один виден'}`
     : `память 0x${hex8(x.a)} (${CODE_TYPE_LABEL[x.t]}) ${OP_LABEL[x.op]} ${x.v}`;
   const tail = (holdSec?: number, latch?: boolean) =>
     (holdSec ? `, продержавшись ${holdSec} с` : '') + (latch ? ' — ЗАПОМНИТЬ выполнение (однажды выполнившись — считается до конца задания)' : '');

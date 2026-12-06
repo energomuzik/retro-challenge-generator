@@ -96,7 +96,7 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
      (op 'oam') для редактора заданий — чтобы отличать «дошёл до финала» от «убил босса». */
   const [oamOpen, setOamOpen] = useState(false);
   const [oamBusy, setOamBusy] = useState(false);
-  const [oamCands, setOamCands] = useState<{ a: number; valid: number; tiles: number }[]>([]);
+  const [oamCands, setOamCands] = useState<{ a: number; valid: number; tiles: number; alive: number }[]>([]);
   const [oamPage, setOamPage] = useState<number | null>(null);
   const [oamRows, setOamRows] = useState<{ tile: number; n: number; x: number; y: number }[]>([]);
   const [oamPageIn, setOamPageIn] = useState('');
@@ -107,11 +107,24 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
      где босс — несколько спрайтов, или «финал», где спрайт мигает двумя картинками). */
   const [oamTiles, setOamTiles] = useState<number[]>([]);
   const oamTilesRef = useRef<number[]>([]);
+  /* v0.203: УСЛОВИЕ-РАСПОЛОЖЕНИЕ — протяжка рамкой угол→угол запоминает, какие живые
+     спрайты попали в рамку (список точек «тайл@X.Y»), и в «шаге 3» собирается условие
+     «ВСЕ на своих местах» («…:oam:222@121.65+230@142.65»). Клик = выбор тайлов
+     («хоть один», v0.201), протяжка = расположение; оба режима сбрасываются при
+     смене OAM-страницы и заменяют друг друга. */
+  const [oamSpots, setOamSpots] = useState<{ tile: number; x: number; y: number }[]>([]);
+  const oamSpotsRef = useRef<{ tile: number; x: number; y: number }[]>([]);
   /* v0.199: КЛИК ПО СПРАЙТУ — кадр игры рисуется в панель выбора, поверх — прямоугольники
      спрайтов выбранной OAM-страницы; клик по прямоугольнику = условие «спрайт на экране» */
   const pickCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [pickHover, setPickHover] = useState<{ i: number; tile: number; x: number; y: number } | null>(null);
   const pickHoverRef = useRef<number | null>(null);
+  /* v0.203: флаги «спрайт реально нарисован на кадре» (заполняются в drawPick, читаются
+     в pickHit и при протяжке); рамки на пустых чёрных местах больше не рисуются */
+  const pickAliveRef = useRef<boolean[]>(new Array(64).fill(false));
+  const dragStartRef = useRef<{ nx: number; ny: number } | null>(null); // протяжка угол→угол
+  const dragRectRef = useRef<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
+  const dragMovedRef = useRef(false); // протяжка случилась — click по mouseup не считает кликом
   /* ---------- v0.199: СЛЕДИЛКА ЗНАЧЕНИЙ («значение подметить под эмулятор») ----------
      Отмеченные ⭐ адреса живут отдельным списком и обновляются ВЖИВУЯ (650 мс): выигрывай/
      проигрывай уровень и смотри, какое значение меняется в момент победы. Можно закрепить
@@ -213,7 +226,39 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
      OAM, если среди ВИДИМЫХ спрайтов (Y ≤ 0xDF) хватает разных тайлов. Смещение шага 4 байта —
      OAM-таблицы выровнены в эмулируемом ОЗУ; в куче WASM начало ОЗУ тоже выровнено.
      Сканирование ДОРОГОЕ — только по кнопке; живой список тайлов выбранной страницы — дёшево
-     (256 байт раз в 650 мс). */
+     (256 байт раз в 650 мс).
+     v0.203: ЧЕСТНЫЙ СКАНЕР — (1) сканируется ВСЯ куча (раньше поиск останавливался после
+     6 найденных таблиц, и живая OAM могла остаться непросканированной); (2) кандидаты
+     РАНЖИРУЮТСЯ по «живости» — сколько спрайтов страницы реально нарисовано на текущем кадре
+     (8×8 не однотонные): у мёртвых внутренних таблиц игры рамки попадали на пустые чёрные
+     места; (3) если НИ ОДИН спрайт найденных таблиц не совпал с картинкой — всё на экране
+     нарисовано ФОНОМ (BG-тайлами; лицо Мияги и крупные сцены — NES не умеет 64+ спрайтов
+     на кадр), и сканер честно об этом говорит. */
+  /* спрайт «жив», если его 8×8 на кадре НЕ однотонные — что-то реально нарисовано;
+     холст недоступен → считаем живым (не блокируем работу сканера) */
+  const rectAlive = (ctx: CanvasRenderingContext2D, x: number, y: number): boolean => {
+    try {
+      const xx = Math.max(0, Math.min(248, x));
+      const yy = Math.max(0, Math.min(231, y + 1));
+      const d = ctx.getImageData(xx, yy, 8, 8).data;
+      const r0 = d[0], g0 = d[1], b0 = d[2];
+      for (let i = 4; i < d.length; i += 4) if (d[i] !== r0 || d[i + 1] !== g0 || d[i + 2] !== b0) return true;
+    } catch { return true; }
+    return false;
+  };
+  /* сколько спрайтов страницы РЕАЛЬНО нарисованы на текущем кадре (для ранжирования кандидатов) */
+  const oamAliveCount = (heap: Uint8Array, a: number, octx: CanvasRenderingContext2D | null): number => {
+    if (!octx) return 0;
+    let n = 0;
+    for (let i = 0; i < 64; i++) {
+      const p = a + i * 4;
+      if (p + 3 >= heap.length) break;
+      const y = heap[p], tl = heap[p + 1], x = heap[p + 3];
+      if (y > 0xdf || tl === 0) continue;
+      if (rectAlive(octx, x, y)) n++;
+    }
+    return n;
+  };
   const scanOamPages = async () => {
     const heap = getHeap();
     if (!heap) { toast('Память ядра ещё не готова — дайте игре запуститься', 'err'); return; }
@@ -221,7 +266,7 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
     setOamCands([]);
     const found: { a: number; valid: number; tiles: number }[] = [];
     const CHUNK = 4 * 1024 * 1024;
-    for (let start = 0; start + 255 < heap.length && found.length < 6; start += CHUNK) {
+    for (let start = 0; start + 255 < heap.length && found.length < 64; start += CHUNK) { // v0.203: вся куча (был ранний стоп после 6)
       const end = Math.min(heap.length - 256, start + CHUNK);
       for (let o = start; o <= end; o += 4) {
         /* дешёвый семпл 8 спрайтов из 64: видно ли вообще спрайтовую структуру */
@@ -241,6 +286,7 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
         }
         if (valid >= 24 && tiles.size >= 2) found.push({ a: o, valid, tiles: tiles.size });
       }
+      if (found.length >= 64) break; // достаточно для дедупа и ранжирования
       await new Promise((r) => setTimeout(r, 0)); // yield странице — игра продолжает крутиться
     }
     /* дедуп: одна таблица видна под 4-байтовыми сдвигами и в зеркалах — оставляем по одной на 256 байт */
@@ -248,14 +294,32 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
     for (const c of found) {
       if (!dedup.some((d) => Math.abs(d.a - c.a) < 256)) dedup.push(c);
     }
-    setOamCands(dedup.slice(0, 6));
+    /* v0.203: РАНЖИРОВАНИЕ ПО «ЖИВОСТИ» — автопиоенется та страница, чьи спрайты реально
+       нарисованы на кадре, а не первая попавшаяся мёртвая таблица */
+    const g = getApi()?.getCanvas() ?? null;
+    let octx: CanvasRenderingContext2D | null = null;
+    if (g) {
+      const oc = document.createElement('canvas');
+      oc.width = 256; oc.height = 240;
+      octx = oc.getContext('2d', { willReadFrequently: true });
+      if (octx) { octx.imageSmoothingEnabled = false; octx.drawImage(g, 0, 0, 256, 240); }
+    }
+    const ranked = dedup
+      .map((c) => ({ ...c, alive: oamAliveCount(heap, c.a, octx) }))
+      .sort((a, b) => (b.alive - a.alive) || (b.valid - a.valid));
+    setOamCands(ranked.slice(0, 6));
     setOamBusy(false);
-    if (!dedup.length) {
+    if (!ranked.length) {
       toast('OAM-таблиц не нашлось. Проверяйте В МОМЕНТ игры, когда спрайты на экране, или впишите адрес страницы вручную', 'err');
     } else {
-      setOamPage(dedup[0].a);
-      oamPageRef.current = dedup[0].a;
-      toast(`OAM-подобных таблиц: ${dedup.length} — открыта первая (0x${hex8(dedup[0].a)}). Кликните по тайлу в списке — станет условием задания`, 'ok');
+      const best = ranked[0];
+      setOamPage(best.a);
+      oamPageRef.current = best.a;
+      if (best.alive === 0 && octx) {
+        toast(`Найдено OAM-подобных таблиц: ${dedup.length}, но НИ ОДИН их спрайт не нарисован на текущем кадре — похоже, всё видимое на экране нарисовано ФОНОМ (BG-тайлами), а не спрайтами. Крупные картинки (лицо Мияги, большие сцены) — это фон: NES рисует максимум 64 спрайта на кадр. Спрайт-сканер тут не поможет — условие по такому изображению собирайте адресным поиском значений (шаги 1–2)`, 'err');
+      } else {
+        toast(`OAM-подобных таблиц: ${dedup.length} — открыта самая «живая» (0x${hex8(best.a)}): ${best.alive} из ${best.valid} спрайтов совпадают с экраном. КЛИК по рамке — тайл в выбор («хоть один»); ПРОТЯЖКА рамкой угол→угол — расположение спрайтов («все на местах»)`, 'ok');
+      }
     }
   };
 
@@ -293,6 +357,7 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
   condOpRef.current = condOp;
   useEffect(() => {
     if (oamTilesRef.current.length) { oamTilesRef.current = []; setOamTiles([]); }
+    if (oamSpotsRef.current.length) { oamSpotsRef.current = []; setOamSpots([]); } // v0.203: и расположение тоже
     if (condOpRef.current === 'oam') { setCondAddr(null); setCondVal(''); }
   }, [oamPage]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -326,18 +391,41 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
     if (!heap || pg === null) return;
     const hov = pickHoverRef.current;
     const selSet = new Set(oamTilesRef.current); // v0.201: выбранные в мультивыборе тайлы — золото
+    /* v0.203: точка-расположение подсвечена золотом по совпадению тайла И координат */
+    const spotSel = (tl: number, x: number, y: number): boolean =>
+      oamSpotsRef.current.some((s) => s.tile === tl && s.x === x && s.y === y);
+    /* ПЕРВЫЙ ПРОХОД: кто реально нарисован на кадре (8×8 не однотонные) — мёртвые записи
+       внутренних таблиц игры и пустые тайлы рамок НЕ ПОЛУЧАЮТ (заказчик: «при зелеными
+       квадратами показывается черные места, там где вообще ничего нет») */
+    pickAliveRef.current = new Array(64).fill(false);
     for (let i = 0; i < 64; i++) {
       const p = pg + i * 4;
       if (p + 3 >= heap.length) break;
       const y = heap[p], tl = heap[p + 1], x = heap[p + 3];
-      if (y > 0xdf) continue; // спрятан за нижней границей
-      const sel = selSet.has(tl);
+      pickAliveRef.current[i] = y <= 0xdf && tl !== 0 && (g ? rectAlive(ctx, x, y) : true);
+    }
+    /* ВТОРОЙ ПРОХОД: рамки только живых спрайтов */
+    for (let i = 0; i < 64; i++) {
+      const p = pg + i * 4;
+      if (p + 3 >= heap.length) break;
+      const y = heap[p], tl = heap[p + 1], x = heap[p + 3];
+      if (y > 0xdf || tl === 0 || !pickAliveRef.current[i]) continue;
+      const sel = selSet.has(tl) || spotSel(tl, x, y);
       const hot = i === hov;
       ctx.fillStyle = sel ? 'rgba(255,207,63,0.42)' : hot ? 'rgba(255,210,94,0.30)' : 'rgba(74,230,168,0.16)';
       ctx.fillRect(x, y + 1, 8, 8);
       ctx.strokeStyle = sel ? '#ffcf3f' : hot ? '#ffd25e' : 'rgba(74,230,168,0.85)';
       ctx.lineWidth = sel ? 2 : 1;
       ctx.strokeRect(x - 0.5, y + 0.5, 9, 9);
+    }
+    /* v0.203: протянутая рамка выбора — золото пунктиром */
+    const dr = dragRectRef.current;
+    if (dr) {
+      ctx.setLineDash([3, 2]);
+      ctx.strokeStyle = '#ffcf3f';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(Math.min(dr.x0, dr.x1) - 0.5, Math.min(dr.y0, dr.y1) - 0.5, Math.abs(dr.x1 - dr.x0) + 1, Math.abs(dr.y1 - dr.y0) + 1);
+      ctx.setLineDash([]);
     }
   };
   /* NES-координаты клика → спрайт под курсором (8×8, расширенный поиск 8×16) */
@@ -354,7 +442,7 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
       const p = pg + i * 4;
       if (p + 3 >= heap.length) break;
       const y = heap[p], tl = heap[p + 1], x = heap[p + 3];
-      if (y > 0xdf) continue;
+      if (y > 0xdf || tl === 0 || !pickAliveRef.current[i]) continue; // v0.203: только живые
       const in8 = nx >= x && nx < x + 8 && ny >= y + 1 && ny < y + 9;
       const in16 = !in8 && nx >= x && nx < x + 8 && ny >= y + 1 && ny < y + 17; // если у игры спрайты 8×16
       if (in8 || in16) return { i, tile: tl, x, y };
@@ -366,6 +454,8 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
      Выбор живёт до смены OAM-страницы (страница сменилась — тайлы другой, выбор сброс).
      «шаг 3» всегда держит ОДНО условие op 'oam' со списком тайлов через «+». */
   const toggleOamTile = (tile: number) => {
+    /* v0.203: клик = режим тайлов; если было условие-расположение — оно снимается */
+    if (oamSpotsRef.current.length) { oamSpotsRef.current = []; setOamSpots([]); }
     const has = oamTiles.includes(tile);
     const next = has ? oamTiles.filter((x) => x !== tile) : [...oamTiles, tile];
     setOamTiles(next);
@@ -386,6 +476,51 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
         ? `👾 тайл ${tile} убран из выбора — осталось ${next.length}, код в «шаге 3» обновился`
         : `👾 тайл ${tile} в выборе (всего ${next.length}) — условие в «шаге 3»: сработает, когда ХОТЬ ОДИН из выбранных виден${next.length > 1 ? ' (в коде список через «+»)' : ''}`, 'ok');
     }
+  };
+
+  /* ---------- v0.203: ПРОТЯЖКА РАМКОЙ угол→угол = УСЛОВИЕ-РАСПОЛОЖЕНИЕ ----------
+     Всё, что попало в рамку из ЖИВЫХ спрайтов (реально нарисованных на кадре),
+     запоминается списком точек «тайл@X.Y»: условие сработает, когда ВСЕ эти спрайты
+     стоят на СВОИХ местах (та же OAM-запись: тот же тайл, тот же X, тот же Y). */
+  const pickNes = (e: { clientX: number; clientY: number }): { nx: number; ny: number } | null => {
+    const cv = pickCanvasRef.current;
+    if (!cv) return null;
+    const r = cv.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) return null;
+    return { nx: Math.floor(((e.clientX - r.left) / r.width) * 256), ny: Math.floor(((e.clientY - r.top) / r.height) * 240) };
+  };
+  const finishOamDrag = () => {
+    const heap = getHeap();
+    const pg = oamPageRef.current;
+    const dr = dragRectRef.current;
+    if (!heap || pg === null || !dr) return;
+    const x0 = Math.min(dr.x0, dr.x1), x1 = Math.max(dr.x0, dr.x1);
+    const y0 = Math.min(dr.y0, dr.y1), y1 = Math.max(dr.y0, dr.y1);
+    const spots: { tile: number; x: number; y: number }[] = [];
+    for (let i = 0; i < 64; i++) {
+      const p = pg + i * 4;
+      if (p + 3 >= heap.length) break;
+      const y = heap[p], tl = heap[p + 1], x = heap[p + 3];
+      if (y > 0xdf || tl === 0 || !pickAliveRef.current[i]) continue;
+      const sy = y + 1; // спрайт рисуется на 1 пиксель ниже OAM-Y
+      if (x <= x1 && x + 7 >= x0 && sy <= y1 && sy + 7 >= y0) {
+        if (!spots.some((s) => s.tile === tl && s.x === x && s.y === y)) spots.push({ tile: tl, x, y });
+      }
+    }
+    if (!spots.length) {
+      toast('В рамке не оказалось видимых спрайтов — похоже, эта область нарисована ФОНОМ (BG-тайлами): расположение спрайтов так не собрать. Спрайтовые условия собираются только по зелёным рамкам', 'err');
+      sfx.click();
+      return;
+    }
+    setOamTiles([]); oamTilesRef.current = [];
+    setOamSpots(spots); oamSpotsRef.current = spots;
+    setCondAddr(pg);
+    setCondOp('oam');
+    setCondVal(spots.map((s) => `${s.tile}@${s.x}.${s.y}`).join('+'));
+    setCondHold('0');
+    setCondTwo(false);
+    sfx.click();
+    toast(`👾 расположение: ${spots.length} спрайт(ов) в рамке — условие «шага 3» сработает, когда ВСЕ они будут стоять на СВОИХ местах (код «тайл@X.Y» через «+»)`, 'ok');
   };
 
   /* ---------- v0.199: СЛЕДИЛКА — живые значения отмеченных адресов (650 мс) ----------
@@ -621,12 +756,24 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
      v0.198: у ОДНОФАЗНОГО условия поле «ДЕРЖАТЬ» (у спрайтовых — «виден N с подряд»)
      сериализуется хвостом «>N».
      v0.201: спрайтовое условие с мультивыбором — condVal «66+71+80» превращается в
-     MemCond { v: 66, tiles: [66,71,80] } и сериализуется списком «…:oam:66+71+80». */
-  const condTiles = condOp === 'oam' && condAddr !== null && condVal.includes('+')
-    ? condVal.split('+').map((x) => x.trim()).filter((x) => /^\d+$/.test(x)).map((x) => Math.min(255, Math.floor(Number(x))))
+     MemCond { v: 66, tiles: [66,71,80] } и сериализуется списком «…:oam:66+71+80».
+     v0.203: условие-РАСПОЛОЖЕНИЕ — condVal с точками «222@121.65+230@142.65» превращается
+     в MemCond { spots: [...] } и сериализуется «…:oam:222@121.65+230@142.65». */
+  const oamParts = condOp === 'oam' && condAddr !== null ? condVal.split('+').map((x) => x.trim()).filter(Boolean) : [];
+  const condTiles = oamParts.length > 1 && oamParts.every((p) => /^\d+$/.test(p))
+    ? oamParts.map((x) => Math.min(255, Math.floor(Number(x))))
+    : null;
+  const condSpots = oamParts.length > 0 && oamParts.some((p) => p.includes('@'))
+    ? oamParts.map((p): { tile: number; x?: number; y?: number } | null => {
+        const m = /^(\d+)@(\d+)\.(\d+)$/.exec(p);
+        if (m) return { tile: Math.min(255, Math.floor(Number(m[1]))), x: Math.min(255, Math.floor(Number(m[2]))), y: Math.min(255, Math.floor(Number(m[3]))) };
+        return /^\d+$/.test(p) ? { tile: Math.min(255, Math.floor(Number(p))) } : null; // без @ = «где угодно»
+      }).filter((s): s is { tile: number; x?: number; y?: number } => !!s)
     : null;
   const condMem = (): MemCond => condOp === 'oam'
-    ? { a: condAddr ?? 0, t, op: 'oam', v: condTiles?.[0] ?? 0, ...(condTiles && condTiles.length > 1 ? { tiles: condTiles } : {}) }
+    ? condSpots && condSpots.length
+      ? { a: condAddr ?? 0, t, op: 'oam', v: condSpots[0].tile, spots: condSpots }
+      : { a: condAddr ?? 0, t, op: 'oam', v: condTiles?.[0] ?? 0, ...(condTiles && condTiles.length > 1 ? { tiles: condTiles } : {}) }
     : { a: condAddr ?? 0, t, op: condOp, v: Number(condVal) || 0 };
   const condCode = condAddr !== null ? formatCond(condTwo
     ? {
@@ -637,7 +784,7 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
     : { ...condMem(), holdSec: Number.isFinite(Number(condHold)) && Number(condHold) > 0 ? Math.min(60, Math.round(Number(condHold))) : 0 }) : '';
   const condValid = condAddr !== null
     && (condOp === 'oam'
-      ? condVal.trim() !== '' && (condTiles === null || condTiles.length > 0) // список «66+71+80» или одиночный тайл
+      ? oamParts.length > 0 && (condTiles === null || condTiles.length > 0) && (condSpots === null || condSpots.length > 0) // тайл, список или расположение
       : condVal.trim() !== '' && Number.isFinite(Number(condVal)))
     && (!condTwo || (condThenVal.trim() !== '' && Number.isFinite(Number(condThenVal))));
   const toggleCondTwo = () => {
@@ -1018,7 +1165,7 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
                   {/* v0.198: «спрайт на экране» ставится сканером «👾 Спрайты», руками не выбирают */}
                   <option value="oam">👾 спрайт на экране</option>
                 </select>
-                <input className="field-in w-28 px-2 py-1.5 text-[12px]" value={condVal} onChange={(e) => setCondVal(e.target.value)} placeholder={condOp === 'oam' ? 'тайл или 66+71+80' : 'значение'} />
+                <input className="field-in w-28 px-2 py-1.5 text-[12px]" value={condVal} onChange={(e) => setCondVal(e.target.value)} placeholder={condOp === 'oam' ? 'тайл, 66+71+80 или 222@121.65+230@142.65' : 'значение'} />
               </div>
               {condOp === 'oam' && (
                 <p className="text-[10.5px] text-teal leading-tight">
@@ -1260,41 +1407,68 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
                     <span className="text-[10px] text-faint">кандидаты:</span>
                     {oamCands.map((c) => (
                       <button key={c.a} className={`px-1.5 py-0.5 text-[10.5px] font-mono cursor-pointer border ${oamPage === c.a ? 'border-gold text-gold' : 'border-edge text-sky hover:text-gold'}`}
-                        title={`${c.valid} видимых спрайтов, ${c.tiles} разных тайлов — клик: открыть эту таблицу`}
+                        title={`${c.valid} видимых спрайтов, ${c.tiles} разных тайлов, совпали с экраном: ${c.alive} — клик: открыть эту таблицу (кандидаты отсортированы: сверху самые «живые»)`}
                         onClick={() => { setOamPage(c.a); oamPageRef.current = c.a; sfx.click(); }}>
-                        0x{hex8(c.a)} ({c.valid})
+                        0x{hex8(c.a)} ({c.alive}·{c.valid})
                       </button>
                     ))}
                   </div>
                 )}
                 {oamPage !== null && (
                   <div className="space-y-1">
-                    <div className="font-pixel text-[8px] text-teal uppercase pt-1">👆 клик по спрайту — картинка игры + рамки спрайтов</div>
+                    <div className="font-pixel text-[8px] text-teal uppercase pt-1">👆 клик по спрайту или ПРОТЯЖКА рамкой — картинка игры + рамки спрайтов</div>
                     <canvas
                       ref={pickCanvasRef}
                       width={256}
                       height={240}
                       className="w-full max-w-[512px] border-2 border-edge cursor-crosshair bg-[#05070f]"
                       style={{ imageRendering: 'pixelated', aspectRatio: '256 / 240' }}
-                      onMouseMove={(e) => { const h = pickHit(e, true); pickHoverRef.current = h ? h.i : null; setPickHover(h); drawPick(); }}
-                      onMouseLeave={() => { pickHoverRef.current = null; setPickHover(null); drawPick(); }}
+                      onMouseDown={(e) => { if (e.button !== 0) return; const n = pickNes(e); if (n) { dragStartRef.current = n; dragRectRef.current = { x0: n.nx, y0: n.ny, x1: n.nx, y1: n.ny }; dragMovedRef.current = false; } }}
+                      onMouseMove={(e) => {
+                        /* v0.203: во время протяжки угол→угол тянем пунктирную рамку выбора */
+                        const n = pickNes(e);
+                        if (dragStartRef.current && n) {
+                          const d = dragStartRef.current;
+                          if (Math.abs(n.nx - d.nx) + Math.abs(n.ny - d.ny) >= 6) dragMovedRef.current = true;
+                          dragRectRef.current = { x0: d.nx, y0: d.ny, x1: n.nx, y1: n.ny };
+                          drawPick();
+                          return;
+                        }
+                        const h = pickHit(e, true); pickHoverRef.current = h ? h.i : null; setPickHover(h); drawPick();
+                      }}
+                      onMouseLeave={() => { dragStartRef.current = null; dragRectRef.current = null; dragMovedRef.current = false; pickHoverRef.current = null; setPickHover(null); drawPick(); }}
+                      onMouseUp={() => {
+                        /* v0.203: конец протяжки ≥6px = условие-расположение; клик (без протяжки) обработает onClick */
+                        if (dragMovedRef.current) finishOamDrag();
+                        dragStartRef.current = null;
+                        dragRectRef.current = null;
+                        drawPick();
+                      }}
                       onClick={(e) => {
                         /* v0.201: МУЛЬТИВЫБОР — клик по рамке добавляет/убирает тайл из выбора,
-                           одно условие «хоть один виден» собирается на все выбранные сразу */
+                           одно условие «хоть один виден» собирается на все выбранные сразу;
+                           v0.203: клик после протяжки — НЕ клик (сработала протяжка) */
+                        if (dragMovedRef.current) { dragMovedRef.current = false; return; }
                         const h = pickHit(e, false);
-                        if (!h || oamPage === null) { toast('Кликни по РАМКЕ спрайта — зелёные рамки = видимые спрайты выбранной OAM-страницы; клик добавляет/убирает тайл из выбора', 'err'); return; }
+                        if (!h || oamPage === null) { toast('Кликни по РАМКЕ спрайта — зелёные рамки = спрайты, нарисованные на кадре; клик добавляет/убирает тайл из выбора, протяжка рамкой угол→угол собирает расположение', 'err'); return; }
                         toggleOamTile(h.tile);
                       }}
                     />
                     <div className="text-[10.5px] text-teal leading-tight">
                       {pickHover
-                        ? `курсор: спрайт #${pickHover.i} · тайл ${pickHover.tile} (0x${pickHover.tile.toString(16).toUpperCase().padStart(2, '0')}) · X=${pickHover.x} Y=${pickHover.y} — клик добавит/уберёт тайл из выбора`
-                        : 'зелёные рамки — видимые спрайты; КЛИК добавляет тайл в выбор (повторный клик убирает), золотые рамки = выбрано; можно выбрать несколько — ОДНО условие «хоть один виден»'}
+                        ? `курсор: спрайт #${pickHover.i} · тайл ${pickHover.tile} (0x${pickHover.tile.toString(16).toUpperCase().padStart(2, '0')}) · X=${pickHover.x} Y=${pickHover.y} — клик добавит/уберёт тайл из выбора, протяжка рамкой запомнит расположение`
+                        : 'зелёные рамки — спрайты, реально нарисованные на кадре; КЛИК = тайл в выбор («хоть один виден»), ПРОТЯЖКА рамкой угол→угол = расположение спрайтов («все на своих местах»); золотое = выбрано'}
                     </div>
                     {oamTiles.length > 0 && (
                       <div className="flex items-center gap-2 flex-wrap pt-1">
                         <span className="font-pixel text-[8px] text-gold uppercase">выбрано: {oamTiles.length} · {oamTiles.join(', ')}</span>
                         <GhostBtn small onClick={() => { oamTilesRef.current = []; setOamTiles([]); setCondAddr(null); sfx.click(); toast('Выбор спрайтов сброшен — условие «шага 3» закрылось', 'info'); }} title="Убрать все тайлы из выбора — условие «шага 3» закроется">Сбросить выбор</GhostBtn>
+                      </div>
+                    )}
+                    {oamSpots.length > 0 && (
+                      <div className="flex items-center gap-2 flex-wrap pt-1">
+                        <span className="font-pixel text-[8px] text-gold uppercase">расположение: {oamSpots.length} спрайт(ов) — {oamSpots.map((s) => `${s.tile}@${s.x}.${s.y}`).join(', ')}</span>
+                        <GhostBtn small onClick={() => { oamSpotsRef.current = []; setOamSpots([]); setCondAddr(null); sfx.click(); toast('Расположение сброшено — условие «шага 3» закрылось', 'info'); }} title="Убрать условие-расположение — «шаг 3» закроется">Сбросить расположение</GhostBtn>
                       </div>
                     )}
                     <div className="tick-label text-faint pt-1">все тайлы страницы (для сверки):</div>

@@ -794,7 +794,7 @@ export default function GameScreen() {
         const evalExtra = (c: MemCond, st: { armed: boolean; streak: number; latched: boolean }, zeroArm: boolean): boolean => {
           let hitX = false;
           if (c.op === 'oam') {
-            hitX = oamHit(heap, c.a, c.tiles ?? c.v); // v0.201: tiles — мультивыбор, хоть один виден
+            hitX = oamHit(heap, c.a, c); // v0.203: весь cond — tiles «хоть один» (v0.201), spots «все на местах»
           } else {
             const curX = readAt(heap, c.a, c.t);
             if (curX !== null) {
@@ -875,7 +875,7 @@ export default function GameScreen() {
             const needF = (activeFail.holdSec ?? 0) > 0 ? Math.max(2, Math.ceil(((activeFail.holdSec ?? 0) * 1000) / 500)) : 2;
             let failHit = false;
             if (activeFail.op === 'oam') {
-              failHit = oamHit(heap, activeFail.a, activeFail.tiles ?? activeFail.v); // «спрайт на экране» = провал
+              failHit = oamHit(heap, activeFail.a, activeFail); // «спрайт на экране» = провал; v0.203: spots тоже
             } else {
               const curF = readAt(heap, activeFail.a, activeFail.t);
               /* v0.195: ДВУХФАЗНОЕ ПОРАЖЕНИЕ «БЫЛО → СТАЛО» (как у победы): фаза 1 армирует,
@@ -932,7 +932,7 @@ export default function GameScreen() {
         const zeroWin = !twoPhase && activeCode.op === 'eq' && activeCode.v === 0;
         let winHit = false;
         if (activeCode.op === 'oam') {
-          winHit = oamHit(heap, activeCode.a, activeCode.tiles ?? activeCode.v);
+          winHit = oamHit(heap, activeCode.a, activeCode); // v0.203: весь cond (tiles/spots)
         } else {
           const cur = readAt(heap, activeCode.a, activeCode.t);
           if (cur === null) return;
