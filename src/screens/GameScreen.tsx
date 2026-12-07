@@ -10,7 +10,7 @@ import { cartImgSrcOf } from '../cartridge'; // v0.144: обложка/фото 
 import { frendyConsoleImgOfRegion, frendyConsoleImg } from '../consoleAssets'; // v0.144/145: фото приставок (Dendy/Famicom/NES)
 import SegaBox, { emuBootStamp, type SegaApi } from '../SegaBox';
 import { ensureTaskRom, yaCachedName } from '../yandexRoms';
-import { isFloatT, oamHit, opOk, readAt } from '../memcode';
+import { bgHit, isFloatT, oamHit, opOk, readAt } from '../memcode';
 import KeyBinder from '../KeyBinder';
 import {
   loadEmuPrefs, PREFS_EVENT, codeToEjsKey, listGamepads, collectPadButtons,
@@ -795,6 +795,8 @@ export default function GameScreen() {
           let hitX = false;
           if (c.op === 'oam') {
             hitX = oamHit(heap, c.a, c); // v0.203: весь cond — tiles «хоть один» (v0.201), spots «все на местах»
+          } else if (c.op === 'bg') {
+            hitX = bgHit(heap, c.a, c); // v0.204: тайл фона в клетке / расположение BG-тайлов
           } else {
             const curX = readAt(heap, c.a, c.t);
             if (curX !== null) {
@@ -876,6 +878,8 @@ export default function GameScreen() {
             let failHit = false;
             if (activeFail.op === 'oam') {
               failHit = oamHit(heap, activeFail.a, activeFail); // «спрайт на экране» = провал; v0.203: spots тоже
+            } else if (activeFail.op === 'bg') {
+              failHit = bgHit(heap, activeFail.a, activeFail); // v0.204: «тайл фона в клетке» = провал
             } else {
               const curF = readAt(heap, activeFail.a, activeFail.t);
               /* v0.195: ДВУХФАЗНОЕ ПОРАЖЕНИЕ «БЫЛО → СТАЛО» (как у победы): фаза 1 армирует,
@@ -933,6 +937,8 @@ export default function GameScreen() {
         let winHit = false;
         if (activeCode.op === 'oam') {
           winHit = oamHit(heap, activeCode.a, activeCode); // v0.203: весь cond (tiles/spots)
+        } else if (activeCode.op === 'bg') {
+          winHit = bgHit(heap, activeCode.a, activeCode); // v0.204: тайл фона в клетке / расположение BG
         } else {
           const cur = readAt(heap, activeCode.a, activeCode.t);
           if (cur === null) return;
