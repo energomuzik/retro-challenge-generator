@@ -135,7 +135,7 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
   const pickModeRef = useRef<'oam' | 'bg'>('oam');
   pickModeRef.current = pickMode;
   const [bgBusy, setBgBusy] = useState(false);
-  const [bgCands, setBgCands] = useState<{ a: number; distinct: number; pairs: number; matched: number }[]>([]);
+  const [bgCands, setBgCands] = useState<{ a: number; distinct: number; freq: number; pairs: number; matched: number }[]>([]);
   const [bgPage, setBgPage] = useState<number | null>(null);
   const bgPageRef = useRef<number | null>(null);
   const [bgSpots, setBgSpots] = useState<{ tile: number; x: number; y: number }[]>([]);
@@ -361,24 +361,40 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
     }
   };
 
-  /* ---------- v0.204: СКАНЕР ФОНА (BG/NAMETABLE NES) ----------
+  /* ---------- v0.204/205: СКАНЕР ФОНА (BG/NAMETABLE NES) ----------
      Nametable = 32×30 клеток по 1 байту (номер тайла, 960 байт). Ищем в куче окна,
-     где байты «похожи на nametable» (ДОМИНИРУЕТ ПУСТОЙ ТАЙЛ — на любом экране пустых
-     клеток больше трети), и ВАЛИДИРУЕМ ПО КАДРУ: клетки с ОДНИМ И ТЕМ ЖЕ тайлом должны
-     выглядеть на экране одинаково (совпадение пикселей пар клеток). Настоящий nametable
-     проходит, мусор — нет. ОЗУ+VRAM NES живут в первых КБ кучи — лимит 1 МБ. */
+     где байты «похожи на nametable» (ДОМИНИРУЕТ ПУСТОЙ ТАЙЛ), и ВАЛИДИРУЕМ ПО КАДРУ:
+     клетки с ОДНИМ И ТЕМ ЖЕ тайлом должны совпадать по ФОРМЕ рисунка.
+     v0.205 (заказчик: «выбрать кнопку по фону — пишет ничего не найдено»):
+     (1) лимит 1 МБ → 16 МБ (VRAM в куче WASM может лежать дальше первых КБ — malloc
+     раскладывает её за буферами рома/звука непредсказуемо);
+     (2) ворота ослаблены (доминация 8/24 сэмплов вместо 9, maxFreq ≥ 250 вместо 300,
+     distinct ≥ 5 вместо 6 — «живые» сцены почти без пустых клеток больше не мимо);
+     (3) сверка клеток по НОРМАЛИЗОВАННОЙ ФОРМЕ (корреляция вычтенной средней яркости):
+     одинаковый тайл в разных палитрах атрибутов даёт разные цвета, но ту же форму —
+     раньше такие пары отбрасывались и настоящий nametable «не валидировался»;
+     (4) если валидация не прошла, кандидаты по структуре ВСЁ РАВНО показываются
+     (помечены «структура») с честным тостом вместо «ничего не найдено». */
   /* клетка «живая», если её 8×8 на кадре не однотонные (rectAlive читает y+1 — для BG
      сдвигаем на −1, чтобы взять ровно клетку) */
   const bgCellAlive = (octx: CanvasRenderingContext2D | null, cx: number, cy: number): boolean =>
     octx ? rectAlive(octx, cx * 8, cy * 8 - 1) : true;
-  /* совпадают ли две клетки кадра (средняя |Δ| по RGB < 14 — один тайл, палитра та же) */
+  /* совпадают ли две клетки кадра: корреляция ФОРМЫ после вычитания средней яркости
+     (> 0.8 — тот же тайл; разные палитры атрибутов меняют цвета, но не форму);
+     однотонные клетки не считаются совпадением — там совпадает любой мусор */
   const bgCellsMatch = (octx: CanvasRenderingContext2D, c1: number, c2: number): boolean => {
     try {
       const d1 = octx.getImageData((c1 % 32) * 8, ((c1 / 32) | 0) * 8, 8, 8).data;
       const d2 = octx.getImageData((c2 % 32) * 8, ((c2 / 32) | 0) * 8, 8, 8).data;
-      let sum = 0;
-      for (let i = 0; i < d1.length; i += 4) sum += Math.abs(d1[i] - d2[i]) + Math.abs(d1[i + 1] - d2[i + 1]) + Math.abs(d1[i + 2] - d2[i + 2]);
-      return sum / (64 * 3) < 14;
+      const gray = (d: Uint8ClampedArray): number[] => { const r: number[] = []; for (let i = 0; i < d.length; i += 4) r.push(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]); return r; };
+      const a1 = gray(d1);
+      const a2 = gray(d2);
+      const m1 = a1.reduce((s, v) => s + v, 0) / 64;
+      const m2v = a2.reduce((s, v) => s + v, 0) / 64;
+      let cov = 0, v1 = 0, v2 = 0;
+      for (let i = 0; i < 64; i++) { const x = a1[i] - m1, y = a2[i] - m2v; cov += x * y; v1 += x * x; v2 += y * y; }
+      if (Math.sqrt(v1 / 64) < 2.5 || Math.sqrt(v2 / 64) < 2.5) return false; // однотонная клетка
+      return cov / Math.sqrt(v1 * v2) > 0.8;
     } catch { return false; }
   };
   const scanBgPages = async () => {
@@ -395,26 +411,26 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
       octx = oc.getContext('2d', { willReadFrequently: true });
       if (octx) { octx.imageSmoothingEnabled = false; octx.drawImage(g, 0, 0, 256, 240); }
     }
-    const CAP = Math.min(heap.length - 960, 1024 * 1024);
-    const found: { a: number; distinct: number }[] = [];
+    const CAP = Math.min(heap.length - 960, 16 * 1024 * 1024); // v0.205: 16 МБ (было 1 — VRAM могла остаться непросканированной)
+    const found: { a: number; distinct: number; freq: number }[] = [];
     let nextYield = 256 * 1024;
-    for (let o = 0; o + 959 < CAP && found.length < 32; o += 4) {
+    for (let o = 0; o + 959 < CAP && found.length < 64; o += 4) {
       /* дешёвые ворота: среди 24 байтов окна доминирует один (пустой тайл) */
       const cnt = new Map<number, number>();
       for (let k = 0; k < 24; k++) { const b = heap[o + k * 40]; cnt.set(b, (cnt.get(b) ?? 0) + 1); }
       let mf = 0;
       for (const v of cnt.values()) if (v > mf) mf = v;
-      if (mf < 9) continue;
+      if (mf < 8) continue; // v0.205: было 9 — сцены почти без пустых клеток не проходили
       /* полный гистограммный тест 960 байтов */
       const full = new Uint32Array(256);
       for (let k = 0; k < 960; k++) full[heap[o + k]]++;
       let m2 = 0, d2 = 0;
       for (let b = 0; b < 256; b++) { if (full[b] > m2) m2 = full[b]; if (full[b]) d2++; }
-      if (m2 >= 300 && d2 >= 6) found.push({ a: o, distinct: d2 });
-      if (o >= nextYield) { setScanNote(`просканировано ${(o / 1048576).toFixed(2)} МБ из ${(CAP / 1048576).toFixed(2)}…`); await new Promise((r) => setTimeout(r, 0)); nextYield = o + 256 * 1024; }
+      if (m2 >= 250 && d2 >= 5) found.push({ a: o, distinct: d2, freq: m2 }); // v0.205: ослаблены ворота
+      if (o >= nextYield) { setScanNote(`просканировано ${(o / 1048576).toFixed(2)} МБ из ${(CAP / 1048576).toFixed(0)}…`); await new Promise((r) => setTimeout(r, 0)); nextYield = o + 256 * 1024; }
     }
     /* дедуп ±960 (зеркала nametable рядом) + валидация по кадру */
-    const ded: { a: number; distinct: number }[] = [];
+    const ded: { a: number; distinct: number; freq: number }[] = [];
     for (const c of found) if (!ded.some((d) => Math.abs(d.a - c.a) < 960)) ded.push(c);
     const scored = ded
       .map((c) => {
@@ -427,32 +443,37 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
         let pairs = 0, matched = 0;
         for (const cells of map.values()) {
           if (cells.length < 2 || pairs >= 24) continue;
-          let a1 = -1, a2 = -1;
+          /* v0.205: до 3 живых клеток на тайл — 2 пары, больше доказательств на тайл */
+          const alive: number[] = [];
           for (const c2 of cells) {
             const cx = c2 % 32, cy = (c2 / 32) | 0;
-            if (bgCellAlive(octx, cx, cy)) { if (a1 < 0) a1 = c2; else { a2 = c2; break; } }
+            if (bgCellAlive(octx, cx, cy)) { alive.push(c2); if (alive.length >= 3) break; }
           }
-          if (a1 < 0 || a2 < 0 || !octx) continue;
-          pairs++;
-          if (bgCellsMatch(octx, a1, a2)) matched++;
+          if (alive.length < 2 || !octx) continue;
+          for (let k = 1; k < alive.length && pairs < 24; k++) { pairs++; if (bgCellsMatch(octx, alive[0], alive[k])) matched++; }
         }
         return { ...c, pairs, matched };
-      })
-      .filter((c) => c.pairs >= 4 && c.matched / c.pairs >= 0.6)
-      .sort((a, b) => (b.matched - a.matched) || (b.pairs - a.pairs));
-    setBgCands(scored.slice(0, 4));
+      });
+    const ok = scored.filter((c) => c.pairs >= 4 && c.matched / c.pairs >= 0.6);
+    /* v0.205: валидированные сверху, затем кандидаты «по структуре» (проверка не прошла,
+       но гистограмма на nametable указывает) — вместо пустого «ничего не найдено» */
+    const pool = ok.length ? ok : scored;
+    pool.sort((a, b) => (b.matched - a.matched) || (b.freq - a.freq));
+    setBgCands(pool.slice(0, 6));
     setBgBusy(false);
     setScanNote('');
-    if (!scored.length) {
+    if (!pool.length) {
       toast(octx
-        ? 'BG-nametables не нашлись или не совпали с текущим кадром (валидация: клетки с одинаковым тайлом должны совпадать пикселями). Сцена почти одноцветная или ядро не NES? Откройте страницу вручную: частый адрес — сразу за ОЗУ (0x00000800…0x00001000), страница = 960 байт'
-        : 'Холст ядра недоступен — валидация по кадру невозможна; впишите адрес nametable вручную (hex, страница 960 байт)', 'err');
+        ? 'BG-nametables не найдены и по структуре (гистограмма: доминация пустого тайла). Сцена почти одноцветная или ядро не NES? Откройте страницу вручную (адрес — hex, страница 960 байт; частый диапазон сразу за ОЗУ: 0x00000800…0x00001000)'
+        : 'Холст ядра недоступен — проверка по кадру невозможна; впишите адрес nametable вручную (hex, страница 960 байт)', 'err');
       return;
     }
-    const best = scored[0];
+    const best = pool[0];
     setBgPage(best.a);
     bgPageRef.current = best.a;
-    toast(`🖼 BG-nametables: ${scored.length} — открыта лучшая (0x${hex8(best.a)}): ${best.matched}/${best.pairs} пар клеток с одинаковым тайлом совпали с экраном. КЛИК по клетке — «тайл в клетке» в условие (op 'bg'); ПРОТЯЖКА рамкой — расположение BG-тайлов (ВСЕ клетки с этими тайлами)`, 'ok');
+    toast(best.pairs >= 4
+      ? `🖼 BG-nametables: ${pool.length} — открыта лучшая (0x${hex8(best.a)}): ${best.matched}/${best.pairs} пар клеток с одинаковым тайлом совпали по форме с экраном. КЛИК по клетке — «тайл в клетке» в условие (op 'bg'); ПРОТЯЖКА рамкой — расположение BG-тайлов (ВСЕ клетки с этими тайлами)`
+      : `🖼 Кандидаты по структуре: ${pool.length} — ПРОВЕРКА ПО КАДРУ не совпала (палитры атрибутов/анимация). Открыт 0x${hex8(best.a)}: проверь ГЛАЗАМИ — кликни по клетке лица: если номер тайла у разных клеток лица РАЗНЫЙ и правдоподобный — страница та. Клик по клетке — условие «тайл в клетке»; протяжка — расположение BG-тайлов`, 'ok');
   };
 
   /* живой список тайлов выбранной OAM-страницы */
@@ -1694,9 +1715,11 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
                       <span className="text-[10px] text-faint">кандидаты:</span>
                       {bgCands.map((c) => (
                         <button key={c.a} className={`px-1.5 py-0.5 text-[10.5px] font-mono cursor-pointer border ${bgPage === c.a ? 'border-gold text-gold' : 'border-edge text-sky hover:text-gold'}`}
-                          title={`${c.distinct} разных тайлов; пар клеток с одинаковым тайлом: ${c.pairs}, совпали с экраном: ${c.matched} — клик: открыть эту nametable`}
+                          title={c.pairs > 0
+                            ? `${c.distinct} разных тайлов; пар клеток с одинаковым тайлом: ${c.pairs}, совпали по форме с экраном: ${c.matched} — клик: открыть эту nametable`
+                            : `${c.distinct} разных тайлов, ${c.freq} из 960 клеток — один и тот же (доминация пустого тайла — nametable, но ПРОВЕРКА ПО КАДРУ не совпала; проверь глазами после открытия) — клик: открыть`}
                           onClick={() => { setBgPage(c.a); bgPageRef.current = c.a; sfx.click(); }}>
-                          0x{hex8(c.a)} ({c.matched}/{c.pairs} пар)
+                          0x{hex8(c.a)} {c.pairs > 0 ? `(${c.matched}/${c.pairs} пар)` : '(структура)'}
                         </button>
                       ))}
                     </div>

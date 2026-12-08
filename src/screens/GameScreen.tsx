@@ -839,9 +839,11 @@ export default function GameScreen() {
           codeFailFiredRef.current = key;
           failStreakRef.current = 0;
           /* v0.202: ПОДПИСЬ ДЛЯ ИСТОРИИ — метка условия, из-за которого провал: сначала метка
-             основного условия поражения, затем ЛЮБОГО выполненного доп. (латч тоже считается) */
+             основного условия поражения, затем ЛЮБОГО выполненного доп. (латч тоже считается).
+             v0.205: НАОБОРОТ — если сработало ДОП. условие со своей подписью, показываем ЕЁ
+             (заказчик: «при выполнения дополнительного условия отображается название основного») */
           const xl = xf.find((c, i) => c.label && (failXSettled[i] || extraFailStRef.current[i]?.latched))?.label;
-          const label = activeFail?.label ?? xl;
+          const label = xl ?? activeFail?.label;
           if (chCodeF && ch) dispatch({ t: 'reloadSave', id: me, byCode: true, label });
           else if (qCodeF && myQJob) { sfx.shock(); dispatch({ t: 'qJobDone', id: me, cellIdx: myQJob.cellIdx, win: false, byCode: true, label }); } // v0.192: проигрыш = разряд тока
           else if (rCodeF && myJob) { sfx.shock(); dispatch({ t: 'rubgJobDone', id: me, cellIdx: myJob.cellIdx, win: false, byCode: true, label }); }
@@ -853,9 +855,11 @@ export default function GameScreen() {
           codeFiredRef.current = key;
           winStreakRef.current = 0;
           /* v0.202: ПОДПИСЬ ДЛЯ ИСТОРИИ — метка условия, из-за которого зачёт: метка основного
-             кода, иначе метка любого выполненного доп. условия победы (латч тоже считается) */
+             кода, иначе метка любого выполненного доп. условия победы (латч тоже считается).
+             v0.205: если выполнено ДОП. условие со своей подписью — показываем ЕГО название
+             (у победы доп. условия обязательны: основное могло выполниться давно и без выступа) */
           const xl = xw.find((c, i) => c.label && (winXSettled[i] || extraWinStRef.current[i]?.latched))?.label;
-          const label = activeCode?.label ?? xl;
+          const label = xl ?? activeCode?.label;
           if (chCode && ch) dispatch({ t: 'declareDone', id: me, byCode: true, label });
           else if (qCode && myQJob) dispatch({ t: 'qJobDone', id: me, cellIdx: myQJob.cellIdx, win: true, byCode: true, label });
           else if (rCode && myJob) dispatch({ t: 'rubgJobDone', id: me, cellIdx: myJob.cellIdx, win: true, byCode: true, label });

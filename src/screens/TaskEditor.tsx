@@ -1373,6 +1373,16 @@ export default function TaskEditor() {
                                   onChange={(ev) => setFCondX(fCondX.map((x, j) => (j === i ? { ...x, raw: ev.target.value, err: '' } : x)))}
                                   onKeyDown={(ev) => { if (ev.key === 'Enter') { const c = parseCond(e.raw); setFCondX(fCondX.map((x, j) => (j === i ? { ...x, cond: c ? { ...c, join: e.cond?.join, latch: e.cond?.latch, label: e.cond?.label } : c, err: c ? '' : 'Не разобрать — нужен код вида RPC1:001AB2C8:u8:eq:3' } : x))); } }}
                                 />
+                                {/* v0.205: ЗНАК СРАВНЕНИЯ в доп. условии (заказчик: «надо дать возможность добавить знаки —
+                                    равенства, больше, меньше и т.д.»): выбор переписывает оператор прямо в коде строки
+                                    (u8:eq → u8:gt) и в условии; у 👾 спрайта/🖼 фона операторов нет — там свои правила */}
+                                {e.cond && e.cond.op !== 'oam' && e.cond.op !== 'bg' && (
+                                  <select className="field-in px-1.5 py-1 text-[10px]" value={e.cond.op}
+                                    onChange={(ev) => { const op = ev.target.value as CodeOp; setFCondX(fCondX.map((x, j) => (j === i && x.cond ? { ...x, cond: { ...x.cond, op }, raw: formatCond({ ...x.cond, op }) } : x))); }}
+                                    title="Знак сравнения: = равно, ≠ не равно, > больше, < меньше, ≥ не меньше, ≤ не больше. Сравнивается значение по адресу из кода строки; выбор переписывает код условия прямо в строке">
+                                    {(Object.keys(OP_LABEL) as CodeOp[]).filter((k) => k !== 'oam' && k !== 'bg').map((k) => <option key={k} value={k}>{OP_LABEL[k]}</option>)}
+                                  </select>
+                                )}
                                 <GhostBtn small onClick={() => { const c = parseCond(e.raw); setFCondX(fCondX.map((x, j) => (j === i ? { ...x, cond: c ? { ...c, join: e.cond?.join, latch: e.cond?.latch, label: e.cond?.label } : c, err: c ? '' : 'Не разобрать — нужен код вида RPC1:001AB2C8:u8:eq:3' } : x))); if (c) sfx.hover(); }} title="Разобрать код условия (переключатель И/ИЛИ, галочка «запомнить» и подпись для истории сохраняются)">Разобрать</GhostBtn>
                                 <label className="flex items-center gap-1 tick-label text-[10px] text-faint cursor-pointer" title="ЗАПОМНИТЬ выполнение этого условия: однажды выполнившись — считается до конца задания (сброс при перезапуске задания)">
                                   <input type="checkbox" checked={!!e.cond?.latch} onChange={(ev) => setFCondX(fCondX.map((x, j) => (j === i && x.cond ? { ...x, cond: { ...x.cond, latch: ev.target.checked } } : x)))} /> запомнить
@@ -1529,6 +1539,14 @@ export default function TaskEditor() {
                                   onChange={(ev) => setFCondFailX(fCondFailX.map((x, j) => (j === i ? { ...x, raw: ev.target.value, err: '' } : x)))}
                                   onKeyDown={(ev) => { if (ev.key === 'Enter') { const c = parseCond(e.raw); setFCondFailX(fCondFailX.map((x, j) => (j === i ? { ...x, cond: c ? { ...c, join: e.cond?.join, latch: e.cond?.latch, label: e.cond?.label } : c, err: c ? '' : 'Не разобрать — нужен код вида RPC1:001AB2C8:u8:eq:3' } : x))); } }}
                                 />
+                                {/* v0.205: ЗНАК СРАВНЕНИЯ в доп. условии поражения — как у победы */}
+                                {e.cond && e.cond.op !== 'oam' && e.cond.op !== 'bg' && (
+                                  <select className="field-in px-1.5 py-1 text-[10px]" value={e.cond.op}
+                                    onChange={(ev) => { const op = ev.target.value as CodeOp; setFCondFailX(fCondFailX.map((x, j) => (j === i && x.cond ? { ...x, cond: { ...x.cond, op }, raw: formatCond({ ...x.cond, op }) } : x))); }}
+                                    title="Знак сравнения: = равно, ≠ не равно, > больше, < меньше, ≥ не меньше, ≤ не больше. Сравнивается значение по адресу из кода строки; выбор переписывает код условия прямо в строке">
+                                    {(Object.keys(OP_LABEL) as CodeOp[]).filter((k) => k !== 'oam' && k !== 'bg').map((k) => <option key={k} value={k}>{OP_LABEL[k]}</option>)}
+                                  </select>
+                                )}
                                 <GhostBtn small onClick={() => { const c = parseCond(e.raw); setFCondFailX(fCondFailX.map((x, j) => (j === i ? { ...x, cond: c ? { ...c, join: e.cond?.join, latch: e.cond?.latch, label: e.cond?.label } : c, err: c ? '' : 'Не разобрать — нужен код вида RPC1:001AB2C8:u8:eq:3' } : x))); if (c) sfx.hover(); }} title="Разобрать код условия (переключатель И/ИЛИ, галочка «запомнить» и подпись для истории сохраняются)">Разобрать</GhostBtn>
                                 <label className="flex items-center gap-1 tick-label text-[10px] text-faint cursor-pointer" title="ЗАПОМНИТЬ выполнение этого условия: однажды выполнившись — считается до конца задания (сброс при перезапуске задания)">
                                   <input type="checkbox" checked={!!e.cond?.latch} onChange={(ev) => setFCondFailX(fCondFailX.map((x, j) => (j === i && x.cond ? { ...x, cond: { ...x.cond, latch: ev.target.checked } } : x)))} /> запомнить
