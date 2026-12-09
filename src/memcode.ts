@@ -290,7 +290,12 @@ export const memCondText = (c: MemCond) => {
       const cell = x.op === 'bg';
       const pt = (s: { tile: number; x?: number; y?: number }) =>
         s.x === undefined || s.y === undefined ? `тайл ${s.tile} (где угодно)` : `тайл ${s.tile} в (${s.x},${s.y})`;
-      return ` ${cell ? 'расположение BG-тайлов' : 'расположение спрайтов'}: ${x.spots.map(pt).join(', ')} — ВСЕ на своих местах`;
+      /* v0.206: у узора могут быть сотни клеток — показываем первые 6, чтобы не раздувать
+         редактор и подсказку в игре; для BG говорим «узор»: каждая клетка = свой тайл на
+         своём месте, совпадает только на своём рисунке (лицо Мияги — целиком) */
+      const shown = x.spots.slice(0, 6).map(pt).join(', ');
+      const more = x.spots.length > 6 ? ` … и ещё ${x.spots.length - 6}` : '';
+      return ` ${cell ? 'узор фона' : 'расположение спрайтов'} из ${x.spots.length} клеток — ВСЕ на своих местах: ${shown}${more}`;
     }
     return x.tiles && x.tiles.length > 1 ? ` тайлы ${x.tiles.join('/')}` : ` тайл ${x.v}`;
   };

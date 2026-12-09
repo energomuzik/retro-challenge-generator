@@ -1398,22 +1398,37 @@ export default function TaskEditor() {
                                     title="Подпись для ИСТОРИИ партии: когда цепочка условий выполнится, в логе будет «…ЗАЧТЕНО ПО КОДУ 🤖: из-за того, что <подпись>» (берётся подпись выполненного условия)" />
                                 </div>
                               )}
-                              {/* v0.198: у спрайтового условия (op 'oam') и BG-условия (op 'bg', v0.204) — свои поля */}
+                              {/* v0.198/204/206: у спрайтового условия (op 'oam') и BG-условия (op 'bg') — свои поля.
+                                  v0.206: условие, собранное УЗОРОМ (spots из CodeSearch), не показывает поле
+                                  «тайл» (узор живёт в коде «тайл@клетка» и редактируется в CodeSearch); у BG
+                                  БЕЗ узора — предупреждение: одиночный тайл = «где угодно», срабатывает на
+                                  любом экране (жалоба заказчика: «при запуске задания оно сразу выполняется») */}
                               {(e.cond?.op === 'oam' || e.cond?.op === 'bg') && (
-                                <div className="flex items-center gap-1.5 flex-wrap">
-                                  <span className="text-[10px] text-faint font-pixel">{e.cond.op === 'bg' ? '🖼 BG-nametable:' : '👾 OAM-страница:'}</span>
-                                  <input className="field-in w-24 px-1.5 py-0.5 text-[11px] font-mono" value={hex8(e.cond.a)}
-                                    onChange={(ev) => { const n = parseHex(ev.target.value); if (n !== null) setFCondX(fCondX.map((x, j) => (j === i && x.cond ? { ...x, cond: { ...x.cond, a: n }, raw: formatCond({ ...x.cond, a: n }) } : x))); }}
-                                    title="Начало OAM-таблицы (64 спрайта × 4 байта) В ПАМЯТИ ЯДРА — его находит сканер «👾 Спрайты» в CodeSearch" />
-                                  <span className="text-[10px] text-faint">тайл:</span>
-                                  <input type="number" min={0} max={255} className="field-in w-16 px-1.5 py-0.5 text-[11px]" value={String(e.cond.v)}
-                                    onChange={(ev) => { const n = Math.max(0, Math.min(255, Math.floor(Number(ev.target.value) || 0))); setFCondX(fCondX.map((x, j) => (j === i && x.cond ? { ...x, cond: { ...x.cond, v: n, tiles: undefined }, raw: formatCond({ ...x.cond, v: n, tiles: undefined }) } : x))); }}
-                                    title={e.cond.op === 'bg' ? 'Номер тайла фона (0–255) — из клетки сканера «🖼 Фон»; правка руками оставляет ОДИН тайл' : 'Номер тайла спрайта (0–255) — из списка сканера «👾 Спрайты»; правка руками оставляет ОДИН тайл (мультивыбор задаётся кликами в CodeSearch)'} />
-                                  {e.cond.tiles && e.cond.tiles.length > 1 && <span className="text-[10px] text-faint" title="Условие собрано мультивыбором в CodeSearch: засчитается, когда ХОТЬ ОДИН из тайлов виден">в коде список: {e.cond.tiles.join('/')}</span>}
-                                  <span className="text-[10px] text-faint">виден подряд, с:</span>
-                                  <input type="number" min={0} max={60} className="field-in w-14 px-1.5 py-0.5 text-[11px]" value={String(e.cond.holdSec ?? 0)}
-                                    onChange={(ev) => { const n = Math.max(0, Math.min(60, Math.round(Number(ev.target.value) || 0))); setFCondX(fCondX.map((x, j) => (j === i && x.cond ? { ...x, cond: { ...x.cond, holdSec: n }, raw: formatCond({ ...x.cond, holdSec: n }) } : x))); }}
-                                    title="Сколько секунд тайл должен быть на экране подряд (0 = ~1 с, два опроса)" />
+                                <div className="space-y-1">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span className="text-[10px] text-faint font-pixel">{e.cond.op === 'bg' ? '🖼 BG-nametable:' : '👾 OAM-страница:'}</span>
+                                    <input className="field-in w-24 px-1.5 py-0.5 text-[11px] font-mono" value={hex8(e.cond.a)}
+                                      onChange={(ev) => { const n = parseHex(ev.target.value); if (n !== null) setFCondX(fCondX.map((x, j) => (j === i && x.cond ? { ...x, cond: { ...x.cond, a: n }, raw: formatCond({ ...x.cond, a: n }) } : x))); }}
+                                      title="Начало OAM-таблицы (64 спрайта × 4 байта) В ПАМЯТИ ЯДРА — его находит сканер «👾 Спрайты» в CodeSearch" />
+                                    {e.cond.spots && e.cond.spots.length ? (
+                                      <span className="text-[10px] text-teal" title="Условие собрано УЗОРОМ в CodeSearch: каждая клетка = свой тайл на своём месте (в коде «тайл@клетка» через «+»). Поле «тайл» скрыто — узор правится в CodeSearch или прямо в коде">узор: {e.cond.spots.length} клеток — каждая на своём месте</span>
+                                    ) : (
+                                      <>
+                                        <span className="text-[10px] text-faint">тайл:</span>
+                                        <input type="number" min={0} max={255} className="field-in w-16 px-1.5 py-0.5 text-[11px]" value={String(e.cond.v)}
+                                          onChange={(ev) => { const n = Math.max(0, Math.min(255, Math.floor(Number(ev.target.value) || 0))); setFCondX(fCondX.map((x, j) => (j === i && x.cond ? { ...x, cond: { ...x.cond, v: n, tiles: undefined }, raw: formatCond({ ...x.cond, v: n, tiles: undefined }) } : x))); }}
+                                          title={e.cond.op === 'bg' ? 'Номер тайла фона (0–255) — из клетки сканера «🖼 Фон»; правка руками оставляет ОДИН тайл' : 'Номер тайла спрайта (0–255) — из списка сканера «👾 Спрайты»; правка руками оставляет ОДИН тайл (мультивыбор задаётся кликами в CodeSearch)'} />
+                                      </>
+                                    )}
+                                    {e.cond.tiles && e.cond.tiles.length > 1 && <span className="text-[10px] text-faint" title="Условие собрано мультивыбором в CodeSearch: засчитается, когда ХОТЬ ОДИН из тайлов виден">в коде список: {e.cond.tiles.join('/')}</span>}
+                                    <span className="text-[10px] text-faint">виден подряд, с:</span>
+                                    <input type="number" min={0} max={60} className="field-in w-14 px-1.5 py-0.5 text-[11px]" value={String(e.cond.holdSec ?? 0)}
+                                      onChange={(ev) => { const n = Math.max(0, Math.min(60, Math.round(Number(ev.target.value) || 0))); setFCondX(fCondX.map((x, j) => (j === i && x.cond ? { ...x, cond: { ...x.cond, holdSec: n }, raw: formatCond({ ...x.cond, holdSec: n }) } : x))); }}
+                                      title="Сколько секунд тайл должен быть на экране подряд (0 = ~1 с, два опроса)" />
+                                  </div>
+                                  {e.cond.op === 'bg' && !(e.cond.spots && e.cond.spots.length) && (
+                                    <p className="text-[10.5px] text-coral leading-tight">⚠ сейчас «тайл где угодно»: сработает на ЛЮБОМ экране, где этот тайл встречается (пустой фон есть везде) — так условие выполняется сразу. Сними УЗОР в CodeSearch («🖼 Фон»: обведи лицо рамкой или кликни клетки) — тогда «каждая клетка = свой тайл на своём месте», и условие сработает только на своём рисунке.</p>
+                                  )}
                                 </div>
                               )}
                               {e.err && <p className="text-[10.5px] text-coral">{e.err}</p>}
@@ -1423,7 +1438,7 @@ export default function TaskEditor() {
                           <div className="flex items-center gap-2 flex-wrap">
                             <GhostBtn small onClick={() => { setFCondX([...fCondX, { cond: null, raw: '', err: '' }]); sfx.hover(); }} title="Добавить ещё одно условие победы — переключатель И/ИЛИ у каждого (по умолчанию И)">+ Условие победы</GhostBtn>
                             <GhostBtn small onClick={() => { setFCondX([...fCondX, { cond: { a: 0x200, t: 'u8', op: 'oam', v: 0, holdSec: 0 }, raw: formatCond({ a: 0x200, t: 'u8', op: 'oam', v: 0, holdSec: 0 }), err: '' }]); sfx.hover(); }} title="Добавить условие «СПРАЙТ НА ЭКРАНЕ» (OAM NES): тайл виден на экране — победа. Адрес OAM-таблицы и номер тайла находит сканер «👾 Спрайты» в CodeSearch (после вставки поправьте поля ниже)">+ Спрайт на экране (OAM)</GhostBtn>
-                            <GhostBtn small onClick={() => { setFCondX([...fCondX, { cond: { a: 0x800, t: 'u8', op: 'bg', v: 0, holdSec: 0 }, raw: formatCond({ a: 0x800, t: 'u8', op: 'bg', v: 0, holdSec: 0 }), err: '' }]); sfx.hover(); }} title="Добавить условие «ТАЙЛ ФОНА» (nametable NES, v0.204): тайл в клетке карты 32×30 — победа. Адрес nametable и клетки находит сканер «🖼 Фон» в CodeSearch (после вставки поправьте поля ниже)">+ Таил фона (BG)</GhostBtn>
+                            <GhostBtn small onClick={() => { setFCondX([...fCondX, { cond: { a: 0x800, t: 'u8', op: 'bg', v: 0, holdSec: 0 }, raw: formatCond({ a: 0x800, t: 'u8', op: 'bg', v: 0, holdSec: 0 }), err: '' }]); sfx.hover(); }} title="Добавить условие «ТАЙЛ ФОНА» (nametable NES, v0.204): тайл в клетке карты 32×30 — победа. ВНИМАНИЕ (v0.206): шаблон без узора = «тайл где угодно» — сработает на любом экране. Лучше сними УЗОР в CodeSearch («🖼 Фон», обведи лицо) и вставь его код «тайл@клетка+…»; адрес nametable подставится сам">+ Таил фона (BG)</GhostBtn>
                             <span className="text-[10px] text-faint">цепочка: (основной код И/ИЛИ усл.1) И/ИЛИ усл.2 … — переключатель у каждого условия; «запомнить» держит выполненное до конца задания</span>
                           </div>
                         </div>
@@ -1562,22 +1577,33 @@ export default function TaskEditor() {
                                     title="Подпись для ИСТОРИИ партии: когда это условие провалит задание, в логе будет «…ПОРАЖЕНИЕ ПО КОДУ 🤖: из-за того, что <подпись>» (берётся подпись сработавшего условия)" />
                                 </div>
                               )}
-                              {/* v0.198: у спрайтового условия (op 'oam') и BG-условия (op 'bg', v0.204) — свои поля */}
+                              {/* v0.198/204/206: поля oam/bg у поражения — как у победы (узор скрывает «тайл», без узора — предупреждение) */}
                               {(e.cond?.op === 'oam' || e.cond?.op === 'bg') && (
-                                <div className="flex items-center gap-1.5 flex-wrap">
-                                  <span className="text-[10px] text-faint font-pixel">{e.cond.op === 'bg' ? '🖼 BG-nametable:' : '👾 OAM-страница:'}</span>
-                                  <input className="field-in w-24 px-1.5 py-0.5 text-[11px] font-mono" value={hex8(e.cond.a)}
-                                    onChange={(ev) => { const n = parseHex(ev.target.value); if (n !== null) setFCondFailX(fCondFailX.map((x, j) => (j === i && x.cond ? { ...x, cond: { ...x.cond, a: n }, raw: formatCond({ ...x.cond, a: n }) } : x))); }}
-                                    title="Начало OAM-таблицы (64 спрайта × 4 байта) В ПАМЯТИ ЯДРА — его находит сканер «👾 Спрайты» в CodeSearch" />
-                                  <span className="text-[10px] text-faint">тайл:</span>
-                                  <input type="number" min={0} max={255} className="field-in w-16 px-1.5 py-0.5 text-[11px]" value={String(e.cond.v)}
-                                    onChange={(ev) => { const n = Math.max(0, Math.min(255, Math.floor(Number(ev.target.value) || 0))); setFCondFailX(fCondFailX.map((x, j) => (j === i && x.cond ? { ...x, cond: { ...x.cond, v: n, tiles: undefined }, raw: formatCond({ ...x.cond, v: n, tiles: undefined }) } : x))); }}
-                                    title={e.cond.op === 'bg' ? 'Номер тайла фона (0–255) — из клетки сканера «🖼 Фон»; правка руками оставляет ОДИН тайл' : 'Номер тайла спрайта (0–255) — из списка сканера «👾 Спрайты»; правка руками оставляет ОДИН тайл (мультивыбор задаётся кликами в CodeSearch)'} />
-                                  {e.cond.tiles && e.cond.tiles.length > 1 && <span className="text-[10px] text-faint" title="Условие собрано мультивыбором в CodeSearch: засчитается, когда ХОТЬ ОДИН из тайлов виден">в коде список: {e.cond.tiles.join('/')}</span>}
-                                  <span className="text-[10px] text-faint">виден подряд, с:</span>
-                                  <input type="number" min={0} max={60} className="field-in w-14 px-1.5 py-0.5 text-[11px]" value={String(e.cond.holdSec ?? 0)}
-                                    onChange={(ev) => { const n = Math.max(0, Math.min(60, Math.round(Number(ev.target.value) || 0))); setFCondFailX(fCondFailX.map((x, j) => (j === i && x.cond ? { ...x, cond: { ...x.cond, holdSec: n }, raw: formatCond({ ...x.cond, holdSec: n }) } : x))); }}
-                                    title="Сколько секунд тайл должен быть на экране подряд (0 = ~1 с, два опроса)" />
+                                <div className="space-y-1">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span className="text-[10px] text-faint font-pixel">{e.cond.op === 'bg' ? '🖼 BG-nametable:' : '👾 OAM-страница:'}</span>
+                                    <input className="field-in w-24 px-1.5 py-0.5 text-[11px] font-mono" value={hex8(e.cond.a)}
+                                      onChange={(ev) => { const n = parseHex(ev.target.value); if (n !== null) setFCondFailX(fCondFailX.map((x, j) => (j === i && x.cond ? { ...x, cond: { ...x.cond, a: n }, raw: formatCond({ ...x.cond, a: n }) } : x))); }}
+                                      title="Начало OAM-таблицы (64 спрайта × 4 байта) В ПАМЯТИ ЯДРА — его находит сканер «👾 Спрайты» в CodeSearch" />
+                                    {e.cond.spots && e.cond.spots.length ? (
+                                      <span className="text-[10px] text-teal" title="Условие собрано УЗОРОМ в CodeSearch: каждая клетка = свой тайл на своём месте (в коде «тайл@клетка» через «+»). Поле «тайл» скрыто — узор правится в CodeSearch или прямо в коде">узор: {e.cond.spots.length} клеток — каждая на своём месте</span>
+                                    ) : (
+                                      <>
+                                        <span className="text-[10px] text-faint">тайл:</span>
+                                        <input type="number" min={0} max={255} className="field-in w-16 px-1.5 py-0.5 text-[11px]" value={String(e.cond.v)}
+                                          onChange={(ev) => { const n = Math.max(0, Math.min(255, Math.floor(Number(ev.target.value) || 0))); setFCondFailX(fCondFailX.map((x, j) => (j === i && x.cond ? { ...x, cond: { ...x.cond, v: n, tiles: undefined }, raw: formatCond({ ...x.cond, v: n, tiles: undefined }) } : x))); }}
+                                          title={e.cond.op === 'bg' ? 'Номер тайла фона (0–255) — из клетки сканера «🖼 Фон»; правка руками оставляет ОДИН тайл' : 'Номер тайла спрайта (0–255) — из списка сканера «👾 Спрайты»; правка руками оставляет ОДИН тайл (мультивыбор задаётся кликами в CodeSearch)'} />
+                                      </>
+                                    )}
+                                    {e.cond.tiles && e.cond.tiles.length > 1 && <span className="text-[10px] text-faint" title="Условие собрано мультивыбором в CodeSearch: засчитается, когда ХОТЬ ОДИН из тайлов виден">в коде список: {e.cond.tiles.join('/')}</span>}
+                                    <span className="text-[10px] text-faint">виден подряд, с:</span>
+                                    <input type="number" min={0} max={60} className="field-in w-14 px-1.5 py-0.5 text-[11px]" value={String(e.cond.holdSec ?? 0)}
+                                      onChange={(ev) => { const n = Math.max(0, Math.min(60, Math.round(Number(ev.target.value) || 0))); setFCondFailX(fCondFailX.map((x, j) => (j === i && x.cond ? { ...x, cond: { ...x.cond, holdSec: n }, raw: formatCond({ ...x.cond, holdSec: n }) } : x))); }}
+                                      title="Сколько секунд тайл должен быть на экране подряд (0 = ~1 с, два опроса)" />
+                                  </div>
+                                  {e.cond.op === 'bg' && !(e.cond.spots && e.cond.spots.length) && (
+                                    <p className="text-[10.5px] text-coral leading-tight">⚠ сейчас «тайл где угодно»: провалит задание на ЛЮБОМ экране, где этот тайл встречается (пустой фон есть везде). Сними УЗОР в CodeSearch («🖼 Фон»: обведи нужный рисунок рамкой или кликни клетки) — тогда «каждая клетка = свой тайл на своём месте», и сработает только на своём рисунке.</p>
+                                  )}
                                 </div>
                               )}
                               {e.err && <p className="text-[10.5px] text-coral">{e.err}</p>}
@@ -1587,7 +1613,7 @@ export default function TaskEditor() {
                           <div className="flex items-center gap-2 flex-wrap">
                             <GhostBtn small onClick={() => { setFCondFailX([...fCondFailX, { cond: null, raw: '', err: '' }]); sfx.hover(); }} title="Добавить ещё одно условие поражения — переключатель И/ИЛИ у каждого (по умолчанию ИЛИ: любое срабатывает)">+ Условие поражения</GhostBtn>
                             <GhostBtn small onClick={() => { setFCondFailX([...fCondFailX, { cond: { a: 0x200, t: 'u8', op: 'oam', v: 0, holdSec: 0 }, raw: formatCond({ a: 0x200, t: 'u8', op: 'oam', v: 0, holdSec: 0 }), err: '' }]); sfx.hover(); }} title="Добавить условие «СПРАЙТ НА ЭКРАНЕ» (OAM NES): тайл виден на экране — провал. Адрес OAM-таблицы и номер тайла находит сканер «👾 Спрайты» в CodeSearch (после вставки поправьте поля ниже)">+ Спрайт на экране (OAM)</GhostBtn>
-                            <GhostBtn small onClick={() => { setFCondFailX([...fCondFailX, { cond: { a: 0x800, t: 'u8', op: 'bg', v: 0, holdSec: 0 }, raw: formatCond({ a: 0x800, t: 'u8', op: 'bg', v: 0, holdSec: 0 }), err: '' }]); sfx.hover(); }} title="Добавить условие «ТАЙЛ ФОНА» (nametable NES, v0.204): тайл в клетке карты 32×30 — провал. Адрес nametable и клетки находит сканер «🖼 Фон» в CodeSearch (после вставки поправьте поля ниже)">+ Таил фона (BG)</GhostBtn>
+                            <GhostBtn small onClick={() => { setFCondFailX([...fCondFailX, { cond: { a: 0x800, t: 'u8', op: 'bg', v: 0, holdSec: 0 }, raw: formatCond({ a: 0x800, t: 'u8', op: 'bg', v: 0, holdSec: 0 }), err: '' }]); sfx.hover(); }} title="Добавить условие «ТАЙЛ ФОНА» (nametable NES, v0.204): тайл в клетке карты 32×30 — провал. ВНИМАНИЕ (v0.206): шаблон без узора = «тайл где угодно» — провалит на любом экране. Лучше сними УЗОР в CodeSearch («🖼 Фон», обведи рисунок) и вставь его код «тайл@клетка+…»; адрес nametable подставится сам">+ Таил фона (BG)</GhostBtn>
                             <span className="text-[10px] text-faint">цепочка: (основной код И/ИЛИ усл.1) И/ИЛИ усл.2 … — переключатель у каждого; «запомнить» держит случившееся до конца задания</span>
                           </div>
                         </div>

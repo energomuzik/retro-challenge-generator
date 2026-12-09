@@ -472,8 +472,8 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
     setBgPage(best.a);
     bgPageRef.current = best.a;
     toast(best.pairs >= 4
-      ? `🖼 BG-nametables: ${pool.length} — открыта лучшая (0x${hex8(best.a)}): ${best.matched}/${best.pairs} пар клеток с одинаковым тайлом совпали по форме с экраном. КЛИК по клетке — «тайл в клетке» в условие (op 'bg'); ПРОТЯЖКА рамкой — расположение BG-тайлов (ВСЕ клетки с этими тайлами)`
-      : `🖼 Кандидаты по структуре: ${pool.length} — ПРОВЕРКА ПО КАДРУ не совпала (палитры атрибутов/анимация). Открыт 0x${hex8(best.a)}: проверь ГЛАЗАМИ — кликни по клетке лица: если номер тайла у разных клеток лица РАЗНЫЙ и правдоподобный — страница та. Клик по клетке — условие «тайл в клетке»; протяжка — расположение BG-тайлов`, 'ok');
+      ? `🖼 BG-nametables: ${pool.length} — открыта лучшая (0x${hex8(best.a)}): ${best.matched}/${best.pairs} пар клеток с одинаковым тайлом совпали по форме с экраном. КЛИК по клетке — точка узора «тайл в клетке» (op 'bg'); ПРОТЯЖКА рамкой — УЗОР: каждая клетка рамки = свой тайл на своём месте (обведи ЛИЦО — заполнители выбросятся сами, условие сработает только на этом рисунке)`
+      : `🖼 Кандидаты по структуре: ${pool.length} — ПРОВЕРКА ПО КАДРУ не совпала (палитры атрибутов/анимация). Открыт 0x${hex8(best.a)}: проверь ГЛАЗАМИ — кликни по клетке лица: если номер тайла у разных клеток лица РАЗНЫЙ и правдоподобный — страница та. Клик по клетке — точка узора; протяжка рамкой — узор (каждая клетка = свой тайл на своём месте)`, 'ok');
   };
 
   /* живой список тайлов выбранной OAM-страницы */
@@ -742,7 +742,20 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
     if (idx >= heap.length) return null;
     return { cx, cy, tile: heap[idx] };
   };
+  /* v0.206: СЧЁТЧИК ТАЙЛОВ текущей nametable (960 клеток) — сколько клеток экрана занято
+     каждым тайлом. ЗАПОЛНИТЕЛЬ (пустой фон/небо) занимает сотни клеток и есть на ЛЮБОМ
+     экране — узор из таких клеток совпадает везде, и условие «срабатывает сразу, хотя этот
+     фон явно не показывается» (жалоба заказчика v0.206). Порог заполнителя — ≥ 200 клеток. */
+  const bgTileCounts = (heap: Uint8Array, base: number): Uint16Array => {
+    const c = new Uint16Array(256);
+    for (let i = 0; i < 960 && base + i < heap.length; i++) c[heap[base + i]]++;
+    return c;
+  };
   const toggleBgCell = (cx: number, cy: number, tile: number) => {
+    const heap = getHeap();
+    const counts = heap && bgPageRef.current !== null ? bgTileCounts(heap, bgPageRef.current) : null;
+    const occ = counts ? counts[tile] : 0;
+    const filler = occ >= 200;
     const has = bgSpotsRef.current.some((s) => s.x === cx && s.y === cy);
     const next = has ? bgSpotsRef.current.filter((s) => !(s.x === cx && s.y === cy)) : [...bgSpotsRef.current, { tile, x: cx, y: cy }];
     setBgSpots(next);
@@ -758,7 +771,9 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
       setCondTwo(false);
       toast(has
         ? `🖼 клетка (${cx},${cy}) убрана — осталось ${next.length}, код в «шаге 3» обновился`
-        : `🖼 клетка (${cx},${cy}): тайл ${tile} — условие «шага 3»: в ЭТОЙ клетке nametable лежит тайл ${tile} (точный для статичных сцен); всего точек ${next.length}`, 'ok');
+        : filler
+          ? `⚠ клетка (${cx},${cy}): тайл ${tile} — ЗАПОЛНИТЕЛЬ (${occ} клеток из 960): он одинаков на ЛЮБОМ экране, клетка ничего не требует. Узор только из заполнителей = условие сработает сразу! Кликай клетки с РЕДКИМИ тайлами (лицо, текст, предметы): узор из редких тайлов совпадает только на своём рисунке`
+          : `🖼 клетка (${cx},${cy}): тайл ${tile} (на экране ${occ} шт) — точка узора «тайл@клетка»: совпадёт только если в ЭТОЙ клетке будет ЭТОТ тайл. Точек ${next.length} — для лица Мияги набери 10–30 уникальных клеток`, filler ? 'err' : 'ok');
     }
     sfx.click();
   };
@@ -769,28 +784,39 @@ export default function CodeSearchModal({ getApi, romName, plat, onClose }: {
     if (!heap || bp === null || !dr) return;
     const cx0 = Math.max(0, Math.floor(Math.min(dr.x0, dr.x1) / 8)), cx1 = Math.min(31, Math.floor(Math.max(dr.x0, dr.x1) / 8));
     const cy0 = Math.max(0, Math.floor(Math.min(dr.y0, dr.y1) / 8)), cy1 = Math.min(29, Math.floor(Math.max(dr.y0, dr.y1) / 8));
-    const spots: { tile: number; x: number; y: number }[] = [];
-    let cut = false;
+    const counts = bgTileCounts(heap, bp);
+    const raw: { tile: number; x: number; y: number }[] = [];
     for (let cy = cy0; cy <= cy1; cy++) {
       for (let cx = cx0; cx <= cx1; cx++) {
-        if (spots.length >= 256) { cut = true; break; }
         const idx = bp + cy * 32 + cx;
-        if (idx >= heap.length) continue;
-        spots.push({ tile: heap[idx], x: cx, y: cy });
+        if (idx < heap.length) raw.push({ tile: heap[idx], x: cx, y: cy });
       }
-      if (cut) break;
     }
-    if (!spots.length) { toast('Рамка не попала ни на одну клетку nametable', 'err'); sfx.click(); return; }
-    if (cut) toast('В рамке больше 256 клеток — обрезал до 256 (условие и так строгое: ВСЕ клетки на своих местах)', 'info');
-    setBgSpots(spots);
-    bgSpotsRef.current = spots;
+    if (!raw.length) { toast('Рамка не попала ни на одну клетку nametable', 'err'); sfx.click(); return; }
+    /* v0.206: ЗАПОЛНИТЕЛИ (тайл ≥ 200 клеток на экране) ВЫБРАСЫВАЮТСЯ: они одинаковы на
+       любом экране, и узор из них «срабатывает сразу» (жалоба заказчика). Остаются редкие
+       тайлы — узор уникального рисунка (лицо, буквы): он совпадает ТОЛЬКО на своём месте. */
+    const spots = raw.filter((s) => counts[s.tile] < 200);
+    const dropped = raw.length - spots.length;
+    if (!spots.length) {
+      setBgSpots([]);
+      bgSpotsRef.current = [];
+      const tl = raw[0].tile;
+      toast(`Рамка только из ЗАПОЛНИТЕЛЯ (тайл ${tl} — ${counts[tl]} клеток из 960): он одинаков на любом экране, расположение по нему задать нельзя — условие срабатывало бы всегда. Обведи уникальный рисунок: лицо, текст, предметы — клетки с редкими тайлами`, 'err');
+      sfx.click();
+      return;
+    }
+    const cut = spots.length > 256;
+    const kept = cut ? spots.slice(0, 256) : spots;
+    setBgSpots(kept);
+    bgSpotsRef.current = kept;
     setCondAddr(bp);
     setCondOp('bg');
-    setCondVal(spots.map((s) => `${s.tile}@${s.x}.${s.y}`).join('+'));
+    setCondVal(kept.map((s) => `${s.tile}@${s.x}.${s.y}`).join('+'));
     setCondHold('0');
     setCondTwo(false);
     sfx.click();
-    toast(`🖼 расположение BG: ${spots.length} клеток — условие «шага 3» сработает, когда ВСЕ клетки будут с этими тайлами (код «тайл@клетка» через «+»)`, 'ok');
+    toast(`🖼 узор: ${kept.length} клеток${dropped ? ` (заполнители выброшены: ${dropped})` : ''} — каждая клетка = свой тайл на СВОЁМ месте; сработает, только когда весь этот рисунок на экране. Код в «шаге 3»: «тайл@клетка» через «+»${cut ? '; узор велик — оставил первые 256 клеток' : ''}`, 'ok');
   };
 
   /* ---------- v0.199: СЛЕДИЛКА — живые значения отмеченных адресов (650 мс) ----------
