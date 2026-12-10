@@ -82,6 +82,7 @@ export type Action =
   | { t: 'qJobLeave'; id: string; cellIdx: number } // QUEST: игрок ушёл из личного задания — v0.101: УЙТИ = ПОРАЖЕНИЕ (те же последствия, что win:false). v0.104: и в БОГАЧЕ (= пропуск)
   | { t: 'qPick'; id: string; cellIdx: number; v: number } // v0.104 БОГАЧ: ПЕРВЫЙ вошедший выбрал вариант задания ячейки — задание становится ЕДИНЫМ для всех
   | { t: 'qRestart'; id: string; cellIdx: number } // v0.106 VERSUS: платный ПЕРЕЗАПУСК задания — 1 бронза (траты идут в зачёт пропуска)
+  | { t: 'qReady'; id: string; cellIdx: number } // v0.207 VERSUS «ГОТОВ К ИГРЕ»: готовность к заданию; все готовы на ячейке → qGo — одновременный старт у всех
   | { t: 'qImmuneOn'; id: string; immId: string } // v0.104 БОГАЧ: игрок АКТИВИРОВАЛ иммунитет торговца (до старта задания) — пошли минуты срока
   | { t: 'qCardAck'; id: string } // QUEST: игрок подтвердил выпавшую карточку бонуса/ловушки
   | { t: 'dialogPick'; id: string; npcId: string; nodeId: string; optIdx: number } // QUEST: выбор игрока в диалоге NPC (награда/флаг/переход/концовка)
@@ -209,6 +210,12 @@ function remapPlayerRefs(base: GameSession, getNew: (id: string) => string | nul
     const pkOut: Record<string, { by: string; ts: number }> = {};
     for (const [k, v] of Object.entries(base.qPicks)) { const nb = getNew(v.by); if (nb) pkOut[k] = { ...v, by: nb }; }
     base.qPicks = pkOut as GameSession['qPicks'];
+  }
+  if (base.qReady) {
+    /* v0.207: готовность keyed по id игрока — как qPicks, переживает смену id (переподключение) */
+    const rdOut: Record<string, { cellIdx: number; ts: number }> = {};
+    for (const [k, v] of Object.entries(base.qReady)) { const nb = getNew(k); if (nb) rdOut[nb] = v; }
+    base.qReady = rdOut;
   }
   if (base.broken) {
     for (const v of Object.values(base.broken)) v.by = getNew(v.by) ?? '';
@@ -540,6 +547,10 @@ export function applyAction(s0: GameSession, a: Action, map: GameMap, opts: Game
     base.qDoneVar = base.qDoneVar ?? {}; // v0.107: побеждённые варианты (для запасного автозапуска)
     base.qCellDone = base.qCellDone ?? {};
     base.qPicks = base.qPicks ?? {};
+    base.qReady = base.qReady ?? {}; // v0.207: готовность к заданию (VERSUS «Готов к игре»)
+    base.qGo = base.qGo ?? {}; // v0.207: «старт!» — все готовы, одновременный запуск
+    base.hopSeen = base.hopSeen ?? {}; // v0.207: обнаруженные ВСЕМИ скрытые телепорты
+    base.hopSeenMe = base.hopSeenMe ?? {}; // v0.207: обнаруженные скрытые телепорты (по игрокам)
     base.qImmunes = base.qImmunes ?? {};
     base.qEntries = base.qEntries ?? {};
     base.qStops = base.qStops ?? {}; // v0.117: поражения в гонке (уведомления остановленным)
@@ -965,6 +976,37 @@ export function applyAction(s0: GameSession, a: Action, map: GameMap, opts: Game
     if (amount <= 0) return;
     p.coinsLeft = Math.max(0, (p.coinsLeft ?? 0) - amount);
     log(`🪙 ${p.name}: ${what} −${amount} бронзы — капитал ${coinsStr(p.coinsLeft)}`);
+  };
+  /* ---------- v0.207 VERSUS «ГОТОВ К ИГРЕ» + СКРЫТЫЕ ТЕЛЕПОРТЫ ----------
+     qReadyCleanup — когда на ячейке не осталось ни одного задания, готовность этой ячейки
+     (qReady/qGo) стирается: следующая гонка начнётся с чистой готовности.
+     hopRevealMark — отметка ОБНАРУЖЕНИЯ скрытого перехода: прыжок по скрытой стрелке
+     открывает её использовавшему (hopRevealAll=false) или ВСЕМ игрокам (true); обратный
+     прыжок двустороннего перехода открывает ИСХОДНУЮ стрелку (конфиг живёт на ней). */
+  const qReadyCleanup = (cellIdx: number): void => {
+    if (!Object.values(s.qJobs ?? {}).some((j) => j.cellIdx === cellIdx)) {
+      s.qReady = s.qReady ?? {};
+      for (const [pid, r] of Object.entries(s.qReady)) if (r.cellIdx === cellIdx) delete s.qReady[pid];
+      delete s.qGo?.[cellIdx];
+    }
+  };
+  const hopRevealMark = (p: PlayerState, from: number): void => {
+    let src = from;
+    const cc = map.cells[from];
+    if (!cc || !cc.hopHide) {
+      const back = map.cells.findIndex((o) => o && o.hop === from && o.hopBack && o.hopHide);
+      if (back < 0) return;
+      src = back;
+    }
+    const c = map.cells[src];
+    if (c.hopRevealAll) {
+      s.hopSeen = s.hopSeen ?? {};
+      if (!s.hopSeen[src]) { s.hopSeen[src] = Date.now(); log(`👁 ${p.name}: обнаружен СКРЫТЫЙ ПЕРЕХОД ${posName(src)} → ${posName(c.hop ?? -1)} — теперь его видят ВСЕ`); }
+    } else {
+      s.hopSeenMe = s.hopSeenMe ?? {};
+      const mine = s.hopSeenMe[p.id] = s.hopSeenMe[p.id] ?? {};
+      if (!mine[src]) { mine[src] = Date.now(); log(`👁 ${p.name}: ты обнаружил СКРЫТЫЙ ПЕРЕХОД ${posName(src)} → ${posName(c.hop ?? -1)} — он виден только тебе`); }
+    }
   };
   /* ---------- v0.106 VERSUS: починка ячеек по времени, хозяева, ожидание пропустивших ----------
      BROKEN_REPAIR_MS — минута починки разбитой ячейки (Джёрни и VERSUS — ходов нет,
@@ -2489,7 +2531,7 @@ export function applyAction(s0: GameSession, a: Action, map: GameMap, opts: Game
       const path: number[] = [];
       let c = p.pos;
       const h0 = hopTargetOf(map, c); // прыжок-стрелка срабатывает на ОСТАНОВКЕ — мы остановились
-      if (h0 !== c) { path.push(h0); log(`↳ переход по стрелке → ${posName(h0)}`); c = h0; }
+      if (h0 !== c) { hopRevealMark(p, c); path.push(h0); log(`↳ переход по стрелке → ${posName(h0)}`); c = h0; }
       if (!isFree(c)) {
         for (let g = 0; g < map.cells.length + 2; g++) {
           c = stepNext(map, c);
@@ -2501,7 +2543,7 @@ export function applyAction(s0: GameSession, a: Action, map: GameMap, opts: Game
       if (isFree(c)) {
         if (!path.length || path[path.length - 1] !== c) path.push(c);
         const fh = hopTargetOf(map, c);
-        if (fh !== c && fh !== path[path.length - 1]) { path.push(fh); log(`↳ переход по стрелке → ${posName(fh)}`); }
+        if (fh !== c && fh !== path[path.length - 1]) { hopRevealMark(p, c); path.push(fh); log(`↳ переход по стрелке → ${posName(fh)}`); }
         s.moving = { player: p.id, path, ts: Date.now() };
         p.pos = path[path.length - 1];
         log(`⏭ ${p.name}: ${fromName} уже сыграна — фишка сама едет к следующему заданию (${posName(p.pos)})`);
@@ -2650,7 +2692,7 @@ export function applyAction(s0: GameSession, a: Action, map: GameMap, opts: Game
         }
         if (!path.length) path.push(p.pos);
         const mh = hopTargetOf(map, path[path.length - 1]);
-        if (mh !== path[path.length - 1]) { path.push(mh); log(`${p.name}: переход по стрелке → ${posName(mh)}`); }
+        if (mh !== path[path.length - 1]) { hopRevealMark(p, path[path.length - 1]); path.push(mh); log(`${p.name}: переход по стрелке → ${posName(mh)}`); }
         s.moving = { player: p.id, path, ts: Date.now() };
         p.pos = path[path.length - 1];
         log(`${p.name} → ячейка ${posName(p.pos)}`);
@@ -2663,7 +2705,7 @@ export function applyAction(s0: GameSession, a: Action, map: GameMap, opts: Game
         const to = byN >= 0 ? byN : Math.min(Math.max(1, e.value), N) - 1;
         const th = hopTargetOf(map, to);
         const path = th !== to ? [to, th] : [to];
-        if (th !== to) log(`${p.name}: переход по стрелке → ${posName(th)}`);
+        if (th !== to) { hopRevealMark(p, to); log(`${p.name}: переход по стрелке → ${posName(th)}`); }
         s.moving = { player: p.id, path, ts: Date.now() };
         p.pos = path[path.length - 1];
         log(`${p.name} → ячейка ${posName(p.pos)}`);
@@ -2688,7 +2730,7 @@ export function applyAction(s0: GameSession, a: Action, map: GameMap, opts: Game
         }
         const wPath = stepsTo(p.pos, to, 1);
         const wh = hopTargetOf(map, wPath[wPath.length - 1]);
-        if (wh !== wPath[wPath.length - 1]) wPath.push(wh);
+        if (wh !== wPath[wPath.length - 1]) { hopRevealMark(p, wPath[wPath.length - 1]); wPath.push(wh); }
         s.moving = { player: p.id, path: wPath, ts: Date.now() };
         p.pos = wPath[wPath.length - 1];
         log(`${p.name}: поворот не туда → ячейка ${posName(p.pos)}`);
@@ -3069,7 +3111,7 @@ export function applyAction(s0: GameSession, a: Action, map: GameMap, opts: Game
         let c = p.pos;
         for (let i = 1; i <= va; i++) { c = stepNext(map, c); path.push(c); }
         const oh = hopTargetOf(map, path[path.length - 1]);
-        if (oh !== path[path.length - 1]) { path.push(oh); log(`↳ переход по стрелке → ${posName(oh)}`); }
+        if (oh !== path[path.length - 1]) { hopRevealMark(p, path[path.length - 1]); path.push(oh); log(`↳ переход по стрелке → ${posName(oh)}`); }
         s.moving = { player: p.id, path, ts: Date.now() };
         log(`🎲 😈 ${p.name}: один кубик — ${va}`);
         break;
@@ -3081,7 +3123,7 @@ export function applyAction(s0: GameSession, a: Action, map: GameMap, opts: Game
       let c2 = p.pos;
       for (let i = 1; i <= steps; i++) { c2 = stepNext(map, c2); path.push(c2); }
       const nh = hopTargetOf(map, path[path.length - 1]);
-      if (nh !== path[path.length - 1]) { path.push(nh); log(`↳ переход по стрелке → ${posName(nh)}`); }
+      if (nh !== path[path.length - 1]) { hopRevealMark(p, path[path.length - 1]); path.push(nh); log(`↳ переход по стрелке → ${posName(nh)}`); }
       s.moving = { player: p.id, path, ts: Date.now() };
       log(`🎲 ${p.name}: ${va} + ${vb}${threeDice ? ` + ${vc}` : ''} = ${steps}${threeDice ? ' (3 кубика!)' : ''}`);
       break;
@@ -4158,6 +4200,7 @@ export function applyAction(s0: GameSession, a: Action, map: GameMap, opts: Game
       delete s.qJobs![p.id];
       /* ресурс партии: время списывается по факту (минуты за задание); монеты/HP — платёж по итогам; попытка — 1 за вход (v0.101: общий код с qJobLeave) */
       questSpendResources(p, job.startedAt);
+      qReadyCleanup(a.cellIdx); // v0.207: задание ушло — если на ячейке никого не осталось, готовность чистится
       /* v0.104 БОГАЧ (VERSUS): общее задание ячейки — победа ТОЛЬКО первого (+награда).
          v0.107: ячейка РАЗБИВАЕТСЯ ДО ПОЧИНКИ (перм — чинится только тай-брейком, когда
          ВСЕ ячейки с непройденными заданиями побеждены); хозяин (победитель) остаётся
@@ -4303,6 +4346,7 @@ export function applyAction(s0: GameSession, a: Action, map: GameMap, opts: Game
           }
           if (stopped) log(`⏹ Гонка за награду закончилась — остановлено: ${stopped}`);
           bogachReleaseWaiters(a.cellIdx); // ждущие пропуском — свободны: гонка разрешилась
+          qReadyCleanup(a.cellIdx); // v0.207: гонка разрешилась — готовность ячейки чистится
         } else {
           /* ПОРАЖЕНИЕ = ПРОПУСК (v0.106): цена «сразу 5 ИЛИ потраченное», после — ожидание */
           const tk = cellTaskOf(s, map, a.cellIdx);
@@ -4373,6 +4417,7 @@ export function applyAction(s0: GameSession, a: Action, map: GameMap, opts: Game
       const job = p ? s.qJobs?.[p.id] : undefined;
       if (!p || !job || job.cellIdx !== a.cellIdx) break;
       delete s.qJobs![p.id];
+      qReadyCleanup(a.cellIdx); // v0.207: уход с ячейки — если заданий на ней не осталось, готовность чистится
       /* v0.104 БОГАЧ: ПРОПУСК общего задания — монеты по цене карты (5 по умолчанию).
          АКТИВНЫЙ ИММУНИТЕТ на платформу задания (куплен у торговца, активирован до старта,
          срок не вышел) делает пропуск БЕСПЛАТНЫМ — минуты срока продолжают тикать.
@@ -4438,8 +4483,41 @@ export function applyAction(s0: GameSession, a: Action, map: GameMap, opts: Game
         s.qSpent = s.qSpent ?? {};
         s.qSpent[p.id] = (s.qSpent[p.id] ?? 0) + 1;
         checkElim();
+        log(`🔄 ${p.name}: перезапуск задания №${a.cellIdx + 1} — 1 бронза (траты идут в зачёт пропуска)`); // v0.207: лог и для автоперезапуска после поражения по коду
       } else {
         log(`ℹ ${p.name}: перезапуск бесплатен — монет нет (но и пропустить не выйдет: нечем платить)`); // монет 0 → банкрот, checkElim уже дёрнулся при платеже
+      }
+      break;
+    }
+    case 'qReady': {
+      /* v0.207 VERSUS «ГОТОВ К ИГРЕ» (заказчик: «вместо индивидуального запуска задания…
+         кнопку запуск задания на готов к игре. При нажатии которого игрок будет готов к
+         заданию и когда все игроки нажмут эту кнопку, то задание должно стартовать
+         одновременно у всех. для чего для того, что в некоторых моментах важна будет каждая
+         секунда. может быть разница в секунду»): готовность пишется в qReady; когда КАЖДЫЙ
+         участник гонки ячейки (все, у кого qJob на ней) готов — ставится qGo[cellIdx],
+         клиенты снимают паузу эмулятора ОДНОВРЕМЕННО (разница — только доставка состояния).
+         Опоздавший (вошёл на ячейку после старта): qGo уже стоит — его собственное нажатие
+         сразу запускает его игру, остальных не трогает. */
+      if (s.phase !== 'playing' || map.mode !== 'bogach') break;
+      const p = actor();
+      if (!p || !p.alive || p.spect) break;
+      const job = s.qJobs?.[p.id];
+      if (!job || job.cellIdx !== a.cellIdx) break;
+      s.qReady = s.qReady ?? {};
+      if (s.qReady[p.id]?.cellIdx !== a.cellIdx) {
+        s.qReady[p.id] = { cellIdx: a.cellIdx, ts: Date.now() };
+        const parts = Object.entries(s.qJobs ?? {}).filter(([, j]) => j.cellIdx === a.cellIdx);
+        const waiting = parts.filter(([pid]) => s.qReady?.[pid]?.cellIdx !== a.cellIdx).map(([pid]) => s.players.find((x) => x.id === pid)?.name ?? '?');
+        if (waiting.length) log(`✋ ${p.name}: ГОТОВ К ИГРЕ — ждём ещё ${waiting.length} из ${parts.length}: ${waiting.slice(0, 3).join(', ')}${waiting.length > 3 ? '…' : ''}`);
+      }
+      const all = Object.entries(s.qJobs ?? {}).filter(([, j]) => j.cellIdx === a.cellIdx);
+      if (all.length && all.every(([pid]) => s.qReady?.[pid]?.cellIdx === a.cellIdx)) {
+        s.qGo = s.qGo ?? {};
+        if (!s.qGo[a.cellIdx]) {
+          s.qGo[a.cellIdx] = Date.now();
+          log(`🏁 ВСЕ ГОТОВЫ (${all.length}) — задание №${a.cellIdx + 1} стартует у ВСЕХ ОДНОВРЕМЕННО!`);
+        }
       }
       break;
     }

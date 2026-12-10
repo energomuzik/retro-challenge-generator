@@ -618,6 +618,14 @@ function buildHtml(core: string, padFamily: PadFamily, volume: number, bases: st
     'window.addEventListener("keydown",function(e){if(e.repeat)return;try{parent.postMessage({type:"emu-key",key:e.key},"*");}catch(err){}},true);',
     'window.EJS_player="#game";',
     `window.EJS_core=${JSON.stringify(core)};`,
+    // v0.207 «СКАЧОК ЗВУКА» ПРИ ЗАХОДЕ НА ЯЧЕЙКУ (заказчик: «скачок звука при заходе на
+    // ячейку продолжается - но если включена пакость денди режим»): пакость «Режим Денди»
+    // раньше переключала регион У ЖИВОГО ядра уже после старта (setVariable) — ядро
+    // переинициализировало аудио, и был слышен скачок. Теперь регион задаётся ДО загрузки
+    // (EJS_defaultOptions): ядро сразу стартует в Dendy — живого переключения нет, звук
+    // идёт без скачка. Живой путь ниже остался запасным (пакость, выданная КАРТОЧКОЙ
+    // уже во время игры), но и он теперь срабатывает только при РЕАЛЬНОЙ смене региона.
+    ...(chaosJson.includes('"dendy"') && core === 'nes' ? ['window.EJS_defaultOptions={"fceumm_region":"Dendy"};'] : []),
     // Слой переназначения клавиш: перехватывает нажатия ДО обработчика ядра и
     // подменяет клавишу игрока на ту, которую ожидает ядро (её ключи читаются из
     // EJS_emulator.controls при готовности — не трогаем внутренние настройки,
@@ -836,8 +844,10 @@ function buildHtml(core: string, padFamily: PadFamily, volume: number, bases: st
     '        if(typeof g.getCoreOptions==="function"&&typeof g.setVariable==="function"){',
     '          var copts=String(g.getCoreOptions()||"");',
     '          if(copts.indexOf("fceumm_region")>=0){',
+    '            var mreg=copts.match(/fceumm_region=([^|\\n]*)/);',
+    '            var curReg=mreg?mreg[1].replace(/^\\s+|\\s+$/g,""):"Auto";',
     '            var want=((hasDendy&&isNes)?"Dendy":"Auto");',
-    '            if(CHAOS.region!==want){g.setVariable("fceumm_region",want);CHAOS.region=want;}',
+    '            if(curReg!==want){g.setVariable("fceumm_region",want);CHAOS.region=want;}', // v0.207: только при РЕАЛЬНОЙ смене региона — без лишней переинициализации аудио (скачка звука)
     '            dendyCore=(hasDendy&&isNes);',
     '          }',
     '        }',

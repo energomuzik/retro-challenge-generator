@@ -251,6 +251,16 @@ export function hopTargetOf(map: GameMap, i: number): number {
   const legacy = (c as CellDef & { nextTag?: 'in' | 'out' }).nextTag;
   let raw = c.hop;
   if (raw === undefined && !isNoNum(c) && legacy !== 'out' && c.next !== undefined) raw = c.next;
+  /* v0.207 ДВУСТОРОННИЙ ТЕЛЕПОРТ: на ячейке-цели своей стрелки нет, но откуда-то в неё
+     ведёт стрелка с hopBack — при остановке здесь фишка прыгает ОБРАТНО. Один прыжок за
+     ход (цель прыжка повторно не проверяется) — пинг-понга А↔Б не бывает; своя стрелка
+     у цели всегда сильнее обратной. */
+  if (raw === undefined) {
+    for (let j = 0; j < N; j++) {
+      const o = map.cells[j];
+      if (o && o.hop === i && o.hopBack) return j;
+    }
+  }
   if (raw === undefined || raw < 0 || raw >= N || raw === i) return i;
   return raw;
 }
@@ -403,6 +413,11 @@ export interface BoardDrawOpts {
      НЕ рисуются (дефолт v0.197, заказчик; переключатель «Тени под персонажами и приставками»
      в Опциях; в drawBoard передаётся только из игры — options.entityShadows) */
   shadows?: boolean;
+  /* v0.207 СКРЫТЫЕ ТЕЛЕПОРТЫ (CellDef.hopHide): колбэк «стрелку перехода cellIdx уже
+     обнаружили?» — передаётся только из игры (движок: использовавший сам, а при
+     hopRevealAll — все игроки). Колбэка нет — авторский режим (редактор карт/превью
+     задания): скрытые стрелки рисуются пунктиром с пометкой «СКРЫТ». */
+  hopVisible?: (cellIdx: number) => boolean;
   tokens: TokenDraw[];
   time: number;
   hoverCell: number | null;
@@ -1287,7 +1302,18 @@ export function drawBoard(ctx: CanvasRenderingContext2D, map: GameMap, o: BoardD
       }
       const h = ci.hop;
       const hs = ci.hopStyle;
-      if (h != null && h >= 0 && h < N && h !== i) seg(i, h, hs?.col ?? HOP, hs?.col ?? HOP_H, hs?.dash ?? false, 'ПЕРЕХОД', hs?.w ?? 8, hs?.head ?? true, true, hs?.over ?? true);
+      if (h != null && h >= 0 && h < N && h !== i) {
+        /* v0.207 СКРЫТЫЙ ТЕЛЕПОРТ: в игре стрелка видна только ПОСЛЕ обнаружения
+           (o.hopVisible — движок: использовавший сам, при hopRevealAll — все); в редакторе
+           (o.hopVisible нет) автор видит её пунктиром с пометкой «СКРЫТ». У двустороннего
+           перехода (hopBack) рядом с обратной половиной рисуем тонкий пунктир «ОБРАТНО». */
+        const author = !o.hopVisible;
+        const seen = ci.hopHide ? (o.hopVisible ? o.hopVisible(i) : false) : true;
+        if (seen || author) {
+          seg(i, h, hs?.col ?? HOP, hs?.col ?? HOP_H, hs?.dash || !!(ci.hopHide && author), ci.hopHide && author ? 'СКРЫТ' : 'ПЕРЕХОД', hs?.w ?? 8, hs?.head ?? true, true, hs?.over ?? true);
+          if (ci.hopBack) seg(h, i, hs?.col ?? HOP, hs?.col ?? HOP_H, true, 'ОБРАТНО', Math.max(3, Math.round((hs?.w ?? 8) / 2)), true, true, hs?.over ?? true);
+        }
+      }
     }
   }
 

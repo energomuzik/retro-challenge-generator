@@ -190,7 +190,7 @@ const TOOLS: { key: Tool; label: string; hint: string }[] = [
   { key: 'tile', label: 'Тайл', hint: 'клик — поставить выбранный тайл; можно тянуть с зажатой кнопкой' },
   { key: 'cell', label: 'Ячейка', hint: 'клик — новая ячейка В ЛЮБОМ МЕСТЕ (без привязки к сетке), клик по ячейке — выбрать' },
   { key: 'link', label: 'Стрелка', hint: 'клик по ячейке А, затем по Б. У БЕЗНОМЕРНОЙ ячейки стрелка — куда шагает фишка; у ПРОНУМЕРОВАННОЙ — прыжок при остановке. Клик по той же ячейке — убрать' },
-  { key: 'hop', label: 'Переход', hint: 'ВТОРАЯ стрелка: клик по ячейке А, затем по Б — когда фишка ОСТАНОВИТСЯ на А, она прыгнет на Б (выход из круга, штраф-телепорт). Клик по той же ячейке — убрать' },
+  { key: 'hop', label: 'Переход', hint: 'ВТОРАЯ стрелка: клик по ячейке А, затем по Б — когда фишка ОСТАНОВИТСЯ на А, она прыгнет на Б (выход из круга, штраф-телепорт). В инспекторе ячейки: 🔒 скрытый телепорт (виден после использования), 👁 обнаружение всем, ⇄ двусторонний. Клик по той же ячейке — убрать' },
   { key: 'anim', label: 'Анимация', hint: 'выберите анимацию в левой панели, кликните по карте — поставится проигрыватель анимации. Клик по уже стоящей — выбрать и тянуть' },
   { key: 'melody', label: 'Мелодия', hint: 'кликните по карте — выберите музыкальный файл, он вшьётся в карту нотой ♪. Громкость, радиус проигрывания и прослушка — в панели справа. Клик по ноте — выбрать и тянуть. На время задания мелодия у играющего ГЛОХНЕТ и продолжается после' },
   { key: 'boss', label: 'Босс', hint: 'вшейте босса в карту (спойлер «Боссы» слева), выберите его и кликните по карте — босс встанет на ячейку: живёт (idle), реагирует на победы/поражения игроков в радиусе' },
@@ -5424,7 +5424,7 @@ export default function MapEditor() {
                   Задания: {taskCells}{noTask > 0 ? <span className="text-magma"> (без рома: {noTask})</span> : ''}{restCells > 0 ? <span className="text-sky"> · передышек: {restCells}</span> : ''} · Тайлов: {(map.stamps ?? []).length} · {msz.w}×{msz.h}
                 </div>
                 {tool === 'link' && <div className="text-gold font-pixel text-[8px]">СТРЕЛКА: клик по ячейке А, затем по Б · Esc — отмена{linkFrom !== null ? ' · выбрана А, жмите Б' : ''}</div>}
-                {tool === 'hop' && <div className="text-coral font-pixel text-[8px]">ПЕРЕХОД: клик по ячейке А, затем по Б — при остановке на А фишка прыгнет на Б · Esc — отмена{linkFrom !== null ? ' · выбрана А, жмите Б' : ''}</div>}
+                {tool === 'hop' && <div className="text-coral font-pixel text-[8px]">ПЕРЕХОД: клик по ячейке А, затем по Б — при остановке на А фишка прыгнет на Б (в инспекторе: скрытый/всем/двусторонний) · Esc — отмена{linkFrom !== null ? ' · выбрана А, жмите Б' : ''}</div>}
                 {tool === 'erase' && <div className="text-coral font-pixel text-[8px]">ЛАСТИК: клик или тяните с кнопкой — стирает ТАЙЛЫ под курсором · ячейки не трогает</div>}
                 {tool === 'tile' && <div className="text-sky font-pixel text-[8px]">ТАЙЛ: клик — поставить{tileFrame ? ' · 🧱 БОРТА ВКЛ (рамка-коллайдер вокруг нового тайла — галочка в панели «Тайлы карты»)' : ' · без границ (борта — галочка «🧱 Борта у новых тайлов» в панели «Тайлы карты»)'}</div>}
                 {tool === 'wall' && <div className="text-coral font-pixel text-[8px]">СТЕНА {bgVar === 'B' ? 'КАРТЫ B' : ''}: протяните прямоугольник — фишка не зайдёт внутрь (в игре невидима) · клик по стене — выбрать и тянуть · ДВОЙНОЙ КЛИК — переименовать · Delete — удалить{bgVar === 'B' ? ' · стены B заменят ВСЕ стены A при событии «смена карты»' : ''}</div>}
@@ -5578,6 +5578,28 @@ export default function MapEditor() {
                       <div className="text-[11px] text-coral mb-1.5">Прыжок в ячейку №{map.cells[selCellDef.hop].n} — когда фишка ОСТАНОВИТСЯ здесь</div>
                     ) : (
                       <div className="text-[11px] text-dim mb-1.5">Нет — при остановке фишка просто стоит</div>
+                    )}
+                    {/* v0.207 ТЕЛЕПОРТ-НАСТРОЙКИ (заказчик: «не только переставить место, куда телепортироваться… видимость… обнаружение… двухсторонний»): */}
+                    {selCellDef.hop !== undefined && (
+                      <div className="mb-2 pt-2 border-t border-edge space-y-1">
+                        <label className="flex items-start gap-1.5 text-[10px] text-dim leading-tight cursor-pointer" title="Стрелку НЕ ВИДНО на поле, пока её не используют. Когда игрок прыгнет по ней, она откроется — использовавшему (или всем, см. ниже)">
+                          <input type="checkbox" className="mt-0.5 accent-[var(--tw-color-magma,#ff5d73)]" checked={!!selCellDef.hopHide}
+                            onChange={(ev) => updCell(selCell, ev.target.checked ? { hopHide: true } : { hopHide: undefined, hopRevealAll: undefined })} />
+                          <span>🔒 Скрытый телепорт — виден только ПОСЛЕ использования (сюрприз-телепорт)</span>
+                        </label>
+                        {!!selCellDef.hopHide && (
+                          <label className="flex items-start gap-1.5 text-[10px] text-dim leading-tight cursor-pointer ml-4" title="Кто увидит скрытый телепорт после первого прыжка: только тот, кто прыгнул, — или ВСЕ игроки сразу">
+                            <input type="checkbox" className="mt-0.5 accent-[var(--tw-color-magma,#ff5d73)]" checked={!!selCellDef.hopRevealAll}
+                              onChange={(ev) => updCell(selCell, { hopRevealAll: ev.target.checked || undefined })} />
+                            <span>👁 обнаружить ВСЕМ игрокам при использовании (иначе — только прыгнувшему)</span>
+                          </label>
+                        )}
+                        <label className="flex items-start gap-1.5 text-[10px] text-dim leading-tight cursor-pointer" title="Двусторонний телепорт: если фишка остановится на ЯЧЕЙКЕ-ЦЕЛИ, она прыгнет ОБРАТНО сюда (если у цели нет своей стрелки). Один прыжок за ход — пинг-понга нет">
+                          <input type="checkbox" className="mt-0.5 accent-[var(--tw-color-magma,#ff5d73)]" checked={!!selCellDef.hopBack}
+                            onChange={(ev) => updCell(selCell, { hopBack: ev.target.checked || undefined })} />
+                          <span>⇄ Двусторонний — из ячейки-цели фишка прыгает ОБРАТНО</span>
+                        </label>
+                      </div>
                     )}
                     <div className="flex gap-1.5">
                       <GhostBtn

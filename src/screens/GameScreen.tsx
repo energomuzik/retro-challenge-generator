@@ -643,6 +643,19 @@ export default function GameScreen() {
   useEffect(() => { setQArmed(false); }, [myQJob?.cellIdx, myQJob?.startedAt]);
   const [qPaused, setQPaused] = useState(false);
   useEffect(() => { setQPaused(false); }, [myQJob?.cellIdx, myQJob?.startedAt, qArmed]);
+  /* ---------- v0.207 VERSUS «ГОТОВ К ИГРЕ»: одновременный старт у всех ----------
+     Нажал «Готов к игре» → движок пишет qReady[я]; когда КАЖДЫЙ участник гонки на ячейке
+     готов — движок ставит qGo[cellIdx], и ЭТОТ эффект снимает паузу эмулятора у всех
+     клиентов разом (разница — только доставка состояния, ~доли секунды). Опоздавший
+     (вошёл на ячейку после старта): qGo уже стоит — его собственное нажатие «Готов к
+     игре» запускает сразу его игру, остальных не трогает. */
+  const myQGo = isBogach && myQJob ? (s?.qGo?.[myQJob.cellIdx] ?? 0) : 0;
+  const myQReady = isBogach && !!myQJob && s?.qReady?.[me]?.cellIdx === myQJob.cellIdx;
+  useEffect(() => {
+    if (!isBogach || !myQJob) return;
+    if (myQGo && myQReady && !qArmed) { sfx.start(); setQArmed(true); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [myQGo, myQReady, qArmed, isBogach, myQJob?.cellIdx, myQJob?.startedAt]);
   /* v0.101: «УЙТИ» теперь засчитывает ПОРАЖЕНИЕ (движок) — двухшаговое подтверждение от случайного клика */
   const [qLeaveArm, setQLeaveArm] = useState(false);
   useEffect(() => { setQLeaveArm(false); }, [myQJob?.cellIdx, myQJob?.startedAt, qArmed]);
@@ -844,11 +857,30 @@ export default function GameScreen() {
              (заказчик: «при выполнения дополнительного условия отображается название основного») */
           const xl = xf.find((c, i) => c.label && (failXSettled[i] || extraFailStRef.current[i]?.latched))?.label;
           const label = xl ?? activeFail?.label;
+          /* v0.207 ЗВУК ПОРАЖЕНИЯ (заказчик: «звук тока должен быть только в режиме френди.
+             В остальных режимах классический звук поражения»): разряд тока (shock-1..5) —
+             ТОЛЬКО во FRENDY; квест/VERSUS/рубг — классические ноты поражения (sfx.fail). */
+          const failSfx = () => { if (isFrendy) sfx.shock(); else sfx.fail(); };
+          /* v0.207 VERSUS: ПОРАЖЕНИЕ ПО КОДУ = АВТОПЕРЕЗАПУСК ЗАДАНИЯ (заказчик: «в режиме
+             versus при поражении по коду надо делать перезапуск задания, а не поражение и
+             отнимание сразу 5 монет или потраченных»): игра перезагружается с сохранения,
+             списывается 1 бронза (как ручной «Перезапуск задания», траты идут в зачёт),
+             задание ПРОДОЛЖАЕТСЯ — фишка не замирает, платы «5 или потраченное» нет.
+             Через 5 с ограждение повторного провала снимается (игра уже загрузилась) —
+             проиграть и перезапуститься можно снова. */
+          const bogachAutoRestart = () => {
+            sfx.fail();
+            ejsApiRef.current?.loadSaveReliable((qSaveState as string | null) ?? null);
+            dispatch({ t: 'qRestart', id: me, cellIdx: myQJob!.cellIdx });
+            setTimerRestartTick((x) => x + 1);
+            useApp.getState().toast(`💥 Поражение по коду${label ? ` (из-за того, что ${label})` : ''} — задание перезапущено (−1 бронза, траты в зачёт). Пробуй ещё раз!`, 'err');
+            window.setTimeout(() => { codeFailFiredRef.current = ''; }, 5000); // '' ≠ key — ограждение снято
+          };
           if (chCodeF && ch) dispatch({ t: 'reloadSave', id: me, byCode: true, label });
-          else if (qCodeF && myQJob) { sfx.shock(); dispatch({ t: 'qJobDone', id: me, cellIdx: myQJob.cellIdx, win: false, byCode: true, label }); } // v0.192: проигрыш = разряд тока
-          else if (rCodeF && myJob) { sfx.shock(); dispatch({ t: 'rubgJobDone', id: me, cellIdx: myJob.cellIdx, win: false, byCode: true, label }); }
-          else if (qJobOn && myQJob) { sfx.shock(); dispatch({ t: 'qJobDone', id: me, cellIdx: myQJob.cellIdx, win: false, byCode: true, label }); } // v0.197: провал по доп. условию
-          else if (rJobOn && myJob) { sfx.shock(); dispatch({ t: 'rubgJobDone', id: me, cellIdx: myJob.cellIdx, win: false, byCode: true, label }); }
+          else if (qCodeF && myQJob) { if (isBogach) bogachAutoRestart(); else { failSfx(); dispatch({ t: 'qJobDone', id: me, cellIdx: myQJob.cellIdx, win: false, byCode: true, label }); } }
+          else if (rCodeF && myJob) { failSfx(); dispatch({ t: 'rubgJobDone', id: me, cellIdx: myJob.cellIdx, win: false, byCode: true, label }); }
+          else if (qJobOn && myQJob) { if (isBogach) bogachAutoRestart(); else { failSfx(); dispatch({ t: 'qJobDone', id: me, cellIdx: myQJob.cellIdx, win: false, byCode: true, label }); } }
+          else if (rJobOn && myJob) { failSfx(); dispatch({ t: 'rubgJobDone', id: me, cellIdx: myJob.cellIdx, win: false, byCode: true, label }); }
           else if (chPlaying && ch) dispatch({ t: 'reloadSave', id: me, byCode: true, label });
         };
         const fireWin = () => {
@@ -983,7 +1015,7 @@ export default function GameScreen() {
     lastStopTsRef.current = myStop.ts;
     if (Date.now() - myStop.ts > 15000) return; // старая запись (после загрузки сейва) — молчим
     const by = s?.players.find((p) => p.id === myStop.by)?.name ?? 'Соперник';
-    sfx.shock(); // v0.192: проигрыш = разряд тока
+    sfx.fail(); // v0.207: классический звук поражения — разряд тока только во FRENDY (гонка = VERSUS)
     useApp.getState().toast(`💀 ПОРАЖЕНИЕ: ${by} победил в гонке — игра остановлена${myStop.coins > 0 ? ` (−${myStop.coins} бронзы)` : ''}`, 'err');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [myStop?.ts, me]);
@@ -3328,6 +3360,7 @@ export default function GameScreen() {
           currentCell: sess.phase === 'playing' && act && !(journeyMode && journeyFree) ? act.pos : null,
           showNumbers: options.showCellNumbers,
           shadows: options.entityShadows ?? false, // v0.197: тени под Френди/фишками/агентами/приставками — ВЫКЛ по умолчанию (переключатель в Опциях)
+          hopVisible: (ci) => { const hc = m.cells[ci]; if (!hc || !hc.hopHide) return true; if (hc.hopRevealAll) return !!sess.hopSeen?.[ci]; return !!sess.hopSeenMe?.[me]?.[ci]; }, // v0.207: скрытые телепорты — видны только после обнаружения
           tokens, time: t, hoverCell: null,
           mystery: mysteryRef.current,
           hush: hushRef.current,
@@ -4018,15 +4051,15 @@ export default function GameScreen() {
     }
     if (timerSpec.kind === 'rubg' && myJob) {
       if (rCodeOnly) { ejsApiRef.current?.loadSaveReliable((rSaveState as string | null) ?? null); sfx.alarm(); setTimerRestartTick((x) => x + 1); }
-      else { sfx.shock(); dispatch({ t: 'rubgJobDone', id: me, cellIdx: myJob.cellIdx, win: false }); } // v0.192
+      else { sfx.fail(); dispatch({ t: 'rubgJobDone', id: me, cellIdx: myJob.cellIdx, win: false }); } // v0.192; v0.207: ток только во frendy
       return;
     }
     if (timerSpec.kind === 'sprinter' && myQJob) {
       /* v0.139 FRENDY: перезапуска задания нет — таймер истёк = ПОРАЖЕНИЕ (задание
          закрывается; перепройти — снова зайди на ячейку). force — поражение даже у codeOnly. */
-      if (isFrendy) { sfx.shock(); dispatch({ t: 'qJobDone', id: me, cellIdx: myQJob.cellIdx, win: false, force: true }); return; } // v0.192
+      if (isFrendy) { sfx.shock(); dispatch({ t: 'qJobDone', id: me, cellIdx: myQJob.cellIdx, win: false, force: true }); return; } // v0.192; v0.207: во frendy — ток (как и было)
       if (qCodeOnly) { ejsApiRef.current?.loadSaveReliable((qSaveState as string | null) ?? null); if (isBogach) dispatch({ t: 'qRestart', id: me, cellIdx: myQJob.cellIdx }); sfx.alarm(); setTimerRestartTick((x) => x + 1); }
-      else { sfx.shock(); dispatch({ t: 'qJobDone', id: me, cellIdx: myQJob.cellIdx, win: false }); } // v0.192
+      else { sfx.fail(); dispatch({ t: 'qJobDone', id: me, cellIdx: myQJob.cellIdx, win: false }); } // v0.192; v0.207: классический звук поражения
     }
   };
   const timerFmt = (v: number | null) => {
@@ -6361,7 +6394,7 @@ export default function GameScreen() {
                         </div>
                       </div>
                       <p className="text-[10px] text-faint">{isBogach
-                        ? `Гонка: вся компания играет ОДНУ игру одновременно, но задание НИКОМУ не транслируется — что за игра, видно только на вашем экране. Кто ПЕРВЫЙ пройдёт — +${bogachWin} бронзы${bogachWin ? '' : ' (награда не назначена)'}, остальные, кто ещё играл, просто остановятся (на НИЧЕЙНОЙ ячейке никто ничего не платит). Ячейка ломается ДО КОНЦА КАТКИ. Перезапуск — 1 бронза (траты идут в зачёт). Пропуск/поражение — сразу ${skipCoinsNeed} бронзы или потраченное${myQSpent ? ` (уже потрачено: ${myQSpent})` : ''} — и фишка замрёт, пока задание не разрешится.${bogachFree ? ' У ВАС ИММУНИТЕТ: пропуск бесплатный.' : ''}`
+                        ? `Гонка: вся компания играет ОДНУ игру одновременно, но задание НИКОМУ не транслируется — что за игра, видно только на вашем экране. Кто ПЕРВЫЙ пройдёт — +${bogachWin} бронзы${bogachWin ? '' : ' (награда не назначена)'}, остальные, кто ещё играл, просто остановятся (на НИЧЕЙНОЙ ячейке никто ничего не платит). Ячейка ломается ДО КОНЦА КАТКИ. Перезапуск задания — 1 бронза (траты идут в зачёт). Поражение ПО КОДУ — автоперезапуск задания (−1 бронза, траты в зачёт), фишка не замирает. Пропустить задание — сразу за ${skipCoinsNeed} бронзы или потраченное${myQSpent ? ` (уже потрачено: ${myQSpent})` : ''} — и фишка замрёт, пока задание не разрешится.${bogachFree ? ' У ВАС ИММУНИТЕТ: пропуск бесплатный.' : ''}`
                         : 'Режим доверия — победа и поражение на твоей совести. Каждый игрок проходит задания САМ: выполненные засчитываются только тебе (цели концовок и квестов — личные).'}</p>
                       {myQTask?.saveId && !qSaveState && qRomBuf && (
                         <p className="font-pixel text-[8px] text-coral text-center leading-relaxed border-2 border-[rgba(255,93,115,0.45)] px-2 py-2">
@@ -6371,12 +6404,42 @@ export default function GameScreen() {
                         </p>
                       )}
                       {!qArmed ? (
-                        <>
-                          <PxBtn big color="gold" className="w-full pulse-ring" onClick={() => { sfx.start(); setQArmed(true); if (options.pauseOnTaskStart ?? true) setQPaused(true); }}>
-                            {Ic.play(16)} Старт игры
-                          </PxBtn>
-                          <p className="text-[10px] text-dim leading-tight">Эмулятор загружен и стоит НА ПАУЗЕ — прочитайте задание, настройте управление. Игра начнётся по кнопке «Старт игры».</p>
-                        </>
+                        /* v0.207 VERSUS: вместо индивидуального «Старт игры» — «ГОТОВ К ИГРЕ»:
+                           задание стартует у ВСЕХ, когда каждый участник гонки нажал готовность.
+                           В остальных режимах — прежняя кнопка «Старт игры». */
+                        isBogach ? (
+                          <>
+                            {myQReady ? (
+                              <PxBtn big color="gold" className="w-full" disabled title="Готовность записана — задание начнётся, когда будут готовы ВСЕ участники гонки">
+                                ✔ Готов — ждём остальных
+                              </PxBtn>
+                            ) : (
+                              <PxBtn big color="gold" className="w-full pulse-ring" onClick={() => { sfx.coin(); dispatch({ t: 'qReady', id: me, cellIdx: myQJob.cellIdx }); }}>
+                                {Ic.play(16)} Готов к игре
+                              </PxBtn>
+                            )}
+                            {(() => {
+                              const parts = Object.entries(s?.qJobs ?? {}).filter(([, j]) => j.cellIdx === myQJob.cellIdx);
+                              const ready = parts.filter(([pid]) => s?.qReady?.[pid]?.cellIdx === myQJob.cellIdx).map(([pid]) => s?.players.find((x) => x.id === pid)?.name ?? '?');
+                              const wait = parts.filter(([pid]) => s?.qReady?.[pid]?.cellIdx !== myQJob.cellIdx).map(([pid]) => s?.players.find((x) => x.id === pid)?.name ?? '?');
+                              return (
+                                <div className="font-pixel text-[9px] leading-snug">
+                                  <span className={ready.length === parts.length ? 'text-teal' : 'text-gold'}>ГОТОВЫ: {ready.length} из {parts.length}</span>
+                                  {ready.length > 0 && <span className="text-dim"> · {ready.join(', ')}</span>}
+                                  {wait.length > 0 && <div className="text-dim">Ждём: {wait.join(', ')}</div>}
+                                </div>
+                              );
+                            })()}
+                            <p className="text-[10px] text-dim leading-tight">Задание начнётся у ВСЕХ ОДНОВРЕМЕННО — когда каждый участник гонки нажмёт «Готов к игре» (важна каждая секунда). Эмулятор загружен и стоит на паузе — прочитайте задание, настройте управление.</p>
+                          </>
+                        ) : (
+                          <>
+                            <PxBtn big color="gold" className="w-full pulse-ring" onClick={() => { sfx.start(); setQArmed(true); if (options.pauseOnTaskStart ?? true) setQPaused(true); }}>
+                              {Ic.play(16)} Старт игры
+                            </PxBtn>
+                            <p className="text-[10px] text-dim leading-tight">Эмулятор загружен и стоит НА ПАУЗЕ — прочитайте задание, настройте управление. Игра начнётся по кнопке «Старт игры».</p>
+                          </>
+                        )
                       ) : (
                         <>
                           {qCodeOnly ? (
@@ -6390,7 +6453,7 @@ export default function GameScreen() {
                                 title={isBogach ? `Первый победивший получает +${bogachWin} бронзы — и игры остальных остановятся` : undefined}>
                                 {isBogach ? `🏆 ПОБЕДА (первому +${bogachWin})` : '🏆 ПОБЕДА'}
                               </PxBtn>
-                              <PxBtn color="coral" onClick={() => { sfx.shock(); dispatch({ t: 'qJobDone', id: me, cellIdx: myQJob.cellIdx, win: false }); }}
+                              <PxBtn color="coral" onClick={() => { if (isFrendy) sfx.shock(); else sfx.fail(); dispatch({ t: 'qJobDone', id: me, cellIdx: myQJob.cellIdx, win: false }); }} // v0.207: ток только во frendy
                                 title={isBogach ? `= пропуск: сразу ${skipCoinsNeed} бронзы или потраченное${myQSpent ? ` (уже ${myQSpent})` : ''} — потом ждёшь исхода задания` : undefined}>
                                 {isBogach ? '💀 ПОРАЖЕНИЕ (= пропуск)' : '💀 ПОРАЖЕНИЕ'}
                               </PxBtn>
@@ -6416,7 +6479,7 @@ export default function GameScreen() {
                                 setTimerRestartTick((x) => x + 1); // v0.108: таймер заново
                               }}
                             >
-                              {Ic.rotate(13)} Перезапуск{isBogach ? ' · 1🪙' : ''}{quickKeyLbl ? ` · ⚡${quickKeyLbl}` : ''}
+                              {Ic.rotate(13)} Перезапуск задания{isBogach ? ' · 1 ' : ''}{isBogach && <Coin size={10} />}{quickKeyLbl ? ` · ⚡${quickKeyLbl}` : ''}
                             </GhostBtn>
                             )}
                             <GhostBtn
@@ -6438,7 +6501,7 @@ export default function GameScreen() {
                               {isBogach
                                 ? (bogachFree
                                   ? `🛡 Пропустить (бесплатно${activeImm ? `, иммунитет ${taskPlatLabel(activeImm.plat)}` : ''})`
-                                  : `⏭ Пропустить (сразу ${skipCoinsNeed}🪙 или потраченное)`)
+                                  : <>⏭ Пропустить задание (сразу за {skipCoinsNeed} <Coin size={10} /> или потраченное)</>)
                                 : (qLeaveArm ? '💀 Точно уйти? (= поражение)' : '🚪 Уйти (= поражение)')}
                             </GhostBtn>
                           </div>
@@ -6594,7 +6657,7 @@ export default function GameScreen() {
                             <PxBtn color="teal" onClick={() => { sfx.success(); dispatch({ t: 'rubgJobDone', id: me, cellIdx: myJob.cellIdx, win: true }); }}>
                               🏆 ПОБЕДА +{RUBG_WIN_HP}%
                             </PxBtn>
-                            <PxBtn color="coral" onClick={() => { sfx.shock(); dispatch({ t: 'rubgJobDone', id: me, cellIdx: myJob.cellIdx, win: false }); }}>
+                            <PxBtn color="coral" onClick={() => { sfx.fail(); dispatch({ t: 'rubgJobDone', id: me, cellIdx: myJob.cellIdx, win: false }); }}> {/* v0.207: классический звук поражения */}
                               💀 ПОРАЖЕНИЕ −{RUBG_LOSE_HP}%
                             </PxBtn>
                             <GhostBtn onClick={() => setRubgPaused((x) => !x)} title="Пауза эмулятора без сброса прогресса">
