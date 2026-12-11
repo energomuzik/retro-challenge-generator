@@ -57,7 +57,7 @@ export type Action =
   | { t: 'quizTimeout' }
   | { t: 'quizDone'; id: string }
   | { t: 'cardAck'; id: string }
-  | { t: 'journeyMove'; id: string; x: number; y: number; dir?: TokenDir; mv?: boolean; tp?: boolean } // JOURNEY: позиция СВОЕЙ фишки — любой игрок ходит одновременно (авторитет — хост); mv=false — фишка встала; tp — обновление несёт ПРЫЖОК ЧЕРЕЗ ПОРТАЛ (анти-телепорт не применять)
+  | { t: 'journeyMove'; id: string; x: number; y: number; dir?: TokenDir; mv?: boolean; tp?: boolean; pz?: string } // JOURNEY: позиция СВОЕЙ фишки — любой игрок ходит одновременно (авторитет — хост); mv=false — фишка встала; tp — обновление несёт ПРЫЖОК ЧЕРЕЗ ПОРТАЛ (анти-телепорт не применять); pz — id использованного портала (v0.208: отметка обнаружения скрытого портала)
   | { t: 'fxDone'; id: string } // анимация fx (победа/поражение) у игрока закончилась — можно продолжать ход
   | { t: 'fxBreak'; id: string } // спектакль победы дошёл до разбития ячейки (пауза 1 с прошла — анимации начались)
   | { t: 'maplessSpin'; id: string; cellIdx: number; romId: string; title: string } // БЕЗ КАРТЫ: рандомайзер остановился — хост записывает выпавшую игру в матч
@@ -551,6 +551,8 @@ export function applyAction(s0: GameSession, a: Action, map: GameMap, opts: Game
     base.qGo = base.qGo ?? {}; // v0.207: «старт!» — все готовы, одновременный запуск
     base.hopSeen = base.hopSeen ?? {}; // v0.207: обнаруженные ВСЕМИ скрытые телепорты
     base.hopSeenMe = base.hopSeenMe ?? {}; // v0.207: обнаруженные скрытые телепорты (по игрокам)
+    base.portalSeen = base.portalSeen ?? {}; // v0.208: обнаруженные ВСЕМИ скрытые порталы
+    base.portalSeenMe = base.portalSeenMe ?? {}; // v0.208: обнаруженные скрытые порталы (по игрокам)
     base.qImmunes = base.qImmunes ?? {};
     base.qEntries = base.qEntries ?? {};
     base.qStops = base.qStops ?? {}; // v0.117: поражения в гонке (уведомления остановленным)
@@ -3255,6 +3257,22 @@ export function applyAction(s0: GameSession, a: Action, map: GameMap, opts: Game
       if (prev && staleStop && !a.tp && Math.hypot(x - prev.x, y - prev.y) > CELL_PX * 2.5) break;
       s.journeyPos = s.journeyPos ?? {};
       s.journeyPos[p.id] = { x, y, dir: a.dir, ts: Date.now(), mv: a.mv !== false, tp: a.tp || undefined };
+      /* v0.208 СКРЫТЫЙ ПОРТАЛ: клиент доложил, каким порталом прыгнул (pz) — отмечаем
+         ОБНАРУЖЕНИЕ (как у скрытых стрелок «переход»): revealAll — видно ВСЕМ, иначе только
+         прыгнувшему. Невидимые порталы продолжают работать — сюрприз в том и смысл. */
+      if (a.tp && a.pz) {
+        const pzo = (map.portals ?? []).find((q) => q.id === a.pz);
+        if (pzo?.hide) {
+          if (pzo.revealAll) {
+            s.portalSeen = s.portalSeen ?? {};
+            if (!s.portalSeen[a.pz]) { s.portalSeen[a.pz] = Date.now(); log(`👁 ${p.name}: обнаружен СКРЫТЫЙ ПОРТАЛ — теперь его видят ВСЕ`); }
+          } else {
+            s.portalSeenMe = s.portalSeenMe ?? {};
+            const mine = s.portalSeenMe[p.id] = s.portalSeenMe[p.id] ?? {};
+            if (!mine[a.pz]) { mine[a.pz] = Date.now(); log(`👁 ${p.name}: ты обнаружил СКРЫТЫЙ ПОРТАЛ — он виден только тебе`); }
+          }
+        }
+      }
       /* v0.132 ЭПИЛОГ: только позиция Скаллер — никаких триггеров ячеек (сцена финальная) */
       if (epiWalk) break;
       /* RUBG: вход в ячейку — ЛИЧНОЕ задание (никого не останавливает). ЯЩИКИ больше

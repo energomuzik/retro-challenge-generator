@@ -342,7 +342,7 @@ export default function GameScreen() {
   /* tp — обновление несёт прыжок через портал; pinside — зоны порталов, внутри которых
      фишка СЕЙЧАС стоит (вход срабатывает только при переходе снаружи внутрь — без
      повторного срабатывания, пока не выйдешь); snapCam — камера мгновенно за фишкой */
-  const journeySelf = useRef<{ x: number; y: number; dir?: TokenDir; moving: boolean; dirty: boolean; lastSent: number; tp?: boolean; pinside: Set<string> } | null>(null);
+  const journeySelf = useRef<{ x: number; y: number; dir?: TokenDir; moving: boolean; dirty: boolean; lastSent: number; tp?: boolean; pz?: string; pinside: Set<string> } | null>(null);
   const snapCamRef = useRef(false);
   const rubgLastPhaseRef = useRef<GameSession['phase'] | null>(null); // смена фазы RUBG (для снапа камеры после высадки)
   /* экранный D-pad: пока открыт мини-экран (карман/взлом) или ИНВЕНТАРЬ — направления
@@ -2712,23 +2712,47 @@ export default function GameScreen() {
               const pzs = m.portals ?? [];
               if (pzs.length && canWalk) {
                 const inPz = (q: PortalZone) => self.x >= q.x && self.x < q.x + q.w && self.y >= q.y && self.y < q.y + q.h;
+                /* v0.208: общий прыжок через портал — плюс id портала (pz) в journeyMove:
+                   движок отметит ОБНАРУЖЕНИЕ скрытого портала (всем или только мне) */
+                const doJump = (nx: number, ny: number, pzl: PortalZone) => {
+                  self.x = Math.max(8, Math.min((mszJ?.w ?? 2048) - 8, nx));
+                  self.y = Math.max(8, Math.min((mszJ?.h ?? 2048) - 8, ny));
+                  self.tp = true; self.pz = pzl.id; // хост примет прыжок без анти-телепорта, зрители — снапнутся
+                  self.dirty = true;
+                  snapCamRef.current = true; // камера мгновенно за фишкой
+                  self.pinside.clear();
+                  for (const q of pzs) if (inPz(q)) self.pinside.add(q.id);
+                  sfx.portal();
+                  portalTpAtRef.current = Date.now(); // смена комнаты через портал — БЕЗ доп. звука (уже прозвучал)
+                };
                 for (const pz of pzs) {
                   const inside = inPz(pz);
                   const was = self.pinside.has(pz.id);
                   if (inside && !was && pz.tx !== undefined && pz.ty !== undefined) {
-                    self.x = Math.max(8, Math.min((mszJ?.w ?? 2048) - 8, pz.tx));
-                    self.y = Math.max(8, Math.min((mszJ?.h ?? 2048) - 8, pz.ty));
-                    self.tp = true; // хост примет прыжок без анти-телепорта, зрители — снапнутся
-                    self.dirty = true;
-                    snapCamRef.current = true; // камера мгновенно за фишкой
-                    self.pinside.clear();
-                    for (const q of pzs) if (inPz(q)) self.pinside.add(q.id);
-                    sfx.portal();
-                    portalTpAtRef.current = Date.now(); // смена комнаты через портал — БЕЗ доп. звука (уже прозвучал)
+                    doJump(pz.tx, pz.ty, pz);
+                    /* v0.208 ДВУСТОРОННИЙ: после прыжка А→Б обратный триггер у точки перехода
+                       считается «уже внутри» — возврат сработает только при НОВОМ входе (пинг-понга нет) */
+                    if (pz.twoWay) self.pinside.add(`ret:${pz.id}`);
                     break; // один портал за кадр
                   }
                   if (inside) self.pinside.add(pz.id);
                   else self.pinside.delete(pz.id);
+                }
+                /* v0.208 ДВУСТОРОННИЙ ПОРТАЛ: точка перехода (tx,ty) — ОБРАТНЫЙ триггер.
+                   Вошёл в неё СНОВА (вышел и вернулся) — возврат в ЦЕНТР зоны входа.
+                   Маркер 'ret:' держит «уже внутри», пока фишка не отойдёт от точки. */
+                const retR = CELL * 0.55;
+                for (const pz of pzs) {
+                  if (!pz.twoWay || pz.tx === undefined || pz.ty === undefined) continue;
+                  const inRet = Math.hypot(self.x - pz.tx, self.y - pz.ty) <= retR;
+                  const retId = `ret:${pz.id}`;
+                  if (inRet && !self.pinside.has(retId)) {
+                    doJump(pz.x + pz.w / 2, pz.y + pz.h / 2, pz);
+                    self.pinside.add(retId); // точка, из которой вернулись — «уже внутри», не отскакиваем
+                    break;
+                  }
+                  if (inRet) self.pinside.add(retId);
+                  else self.pinside.delete(retId);
                 }
               }
               /* v0.76: «НЕВИДИМЫЕ соседи + СВОБОДНЫЙ переход» — переход ходьбой через край
@@ -2750,8 +2774,8 @@ export default function GameScreen() {
               if (self.dirty && ((self.moving && nowMs - self.lastSent > 160) || !self.moving)) {
                 self.dirty = false;
                 self.lastSent = nowMs;
-                dispatch({ t: 'journeyMove', id: me, x: Math.round(self.x), y: Math.round(self.y), dir: self.dir, mv: self.moving, tp: self.tp || undefined });
-                self.tp = false;
+                dispatch({ t: 'journeyMove', id: me, x: Math.round(self.x), y: Math.round(self.y), dir: self.dir, mv: self.moving, tp: self.tp || undefined, pz: self.pz });
+                self.tp = false; self.pz = undefined;
               }
             } else {
               // ЧУЖАЯ ФИШКА (трансляция): ходит СО СКОРОСТЬЮ КАРТЫ — той же, с какой ходит
@@ -3361,6 +3385,7 @@ export default function GameScreen() {
           showNumbers: options.showCellNumbers,
           shadows: options.entityShadows ?? false, // v0.197: тени под Френди/фишками/агентами/приставками — ВЫКЛ по умолчанию (переключатель в Опциях)
           hopVisible: (ci) => { const hc = m.cells[ci]; if (!hc || !hc.hopHide) return true; if (hc.hopRevealAll) return !!sess.hopSeen?.[ci]; return !!sess.hopSeenMe?.[me]?.[ci]; }, // v0.207: скрытые телепорты — видны только после обнаружения
+          portalVisible: (q) => !q.hide || !!sess.portalSeen?.[q.id] || !!sess.portalSeenMe?.[me]?.[q.id], // v0.208: скрытые порталы — видны только после обнаружения
           tokens, time: t, hoverCell: null,
           mystery: mysteryRef.current,
           hush: hushRef.current,
@@ -5857,6 +5882,7 @@ export default function GameScreen() {
                             remapSpec={remapSpec}
                             chaos={activeChaos}
                             initialState={(saveState as string | null) ?? null}
+                            onSaveDropped={() => setSaveState(null)} /* v0.208: сейв несовместим с ядром → сброшен, гейт кодовых условий включается сам */
                             paused={ch.status === 'ready' || ch.status === 'voting' || ch.paused}
                             pausedHint={ch.status === 'ready' ? 'Нажмите «Запуск задания»' : undefined}
                             onApi={(a) => { ejsApiRef.current = a; }}
@@ -6382,6 +6408,7 @@ export default function GameScreen() {
                       remapSpec={remapSpec}
                       chaos={myQTask?.chaos ? [myQTask.chaos] : []} /* v0.108: пакость задания действует и в личных окнах (Денди в VERSUS/Квесте) */
                       initialState={(qSaveState as string | null) ?? null}
+                      onSaveDropped={() => setQSaveState(null)} /* v0.208: сейв несовместим с ядром → сброшен, баннер «СОХРАНЕНИЕ…» и гейт кодовых условий включаются сами */
                       paused={!qArmed || peekMap || qPaused}
                       pausedHint={!qArmed ? 'Нажмите «Старт игры»' : qPaused && !peekMap ? 'ПАУЗА — нажмите «Продолжить»' : undefined}
                       onApi={(a) => { ejsApiRef.current = a; }}
@@ -6626,6 +6653,7 @@ export default function GameScreen() {
                       remapSpec={remapSpec}
                       chaos={myRubgTask?.chaos ? [myRubgTask.chaos] : []} /* v0.108: пакость задания действует и в РУБГ */
                       initialState={(rSaveState as string | null) ?? null}
+                      onSaveDropped={() => setRSaveState(null)} /* v0.208: сейв несовместим с ядром → сброшен, гейт кодовых условий включается сам */
                       paused={!rubgJobArmed || peekMap || rubgPaused}
                       pausedHint={!rubgJobArmed ? 'Нажмите «Старт игры»' : rubgPaused && !peekMap ? 'ПАУЗА — нажмите «Продолжить»' : undefined}
                       onApi={(a) => { ejsApiRef.current = a; }}

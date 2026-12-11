@@ -418,6 +418,10 @@ export interface BoardDrawOpts {
      hopRevealAll — все игроки). Колбэка нет — авторский режим (редактор карт/превью
      задания): скрытые стрелки рисуются пунктиром с пометкой «СКРЫТ». */
   hopVisible?: (cellIdx: number) => boolean;
+  /* v0.208 СКРЫТЫЕ ПОРТАЛЫ (PortalZone.hide): тот же принцип — колбэк «портал pz уже
+     обнаружен?» передаётся только из игры (s.portalSeen / s.portalSeenMe[я]); без колбэка
+     — авторский режим: скрытые порталы рисуются приглушённо с пометкой «СКРЫТ». */
+  portalVisible?: (pz: PortalZone) => boolean;
   tokens: TokenDraw[];
   time: number;
   hoverCell: number | null;
@@ -1126,6 +1130,13 @@ export function drawBoard(ctx: CanvasRenderingContext2D, map: GameMap, o: BoardD
   // в редакторе карт поверх рисуются свои, более яркие, с подписями и точками перехода
   for (const pz of map.portals ?? []) {
     if (!pz.w || !pz.h) continue;
+    /* v0.208 СКРЫТЫЙ ПОРТАЛ (pz.hide): в игре (передан o.portalVisible) зона и свечение
+       НЕ РИСУЮТСЯ, пока портал не обнаружат (прыжок использовавшего — ему одному, либо
+       всем при revealAll — движок, s.portalSeen/portalSeenMe). В редакторе (колбэка нет)
+       автор видит скрытый портал приглушённым с подписью «СКРЫТ». */
+    const pAuthor = !o.portalVisible;
+    const pSeen = pz.hide ? (o.portalVisible ? o.portalVisible(pz) : false) : true;
+    if (!pSeen && !pAuthor) continue;
     const pulse = 0.5 + 0.5 * Math.sin(o.time / 380 + pz.x * 0.01);
     ctx.save();
     ctx.beginPath();
@@ -1155,6 +1166,15 @@ export function drawBoard(ctx: CanvasRenderingContext2D, map: GameMap, o: BoardD
       ctx.beginPath();
       ctx.arc(0, 0, Math.max(2, R * 0.14), 0, Math.PI * 2);
       ctx.fill();
+      ctx.restore();
+    }
+    if (pz.hide && pAuthor) {
+      // v0.208: пометка «СКРЫТ» для автора редактора (в игре этот портал не виден никому)
+      ctx.save();
+      ctx.font = '7px "Press Start 2P", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(233,220,255,0.9)';
+      ctx.fillText('СКРЫТ', pz.x + pz.w / 2, pz.y + 11);
       ctx.restore();
     }
   }

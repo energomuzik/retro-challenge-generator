@@ -127,6 +127,7 @@ export default function SegaBox({
   pausedHint,
   onApi,
   onSettingsFail,
+  onSaveDropped,
   remapSpec,
   chaos,
 }: {
@@ -140,6 +141,11 @@ export default function SegaBox({
   onApi?: (api: SegaApi) => void;
   /** Вызывается, если встроенное меню настроек не удалось открыть программно. */
   onSettingsFail?: () => void;
+  /** v0.208: впечённое сохранение НЕСОВМЕСТИМО с ядром (второй WASM-краш подряд — «function
+   *  signature mismatch»: состояние создано другой сборкой ядра). SegaBox сбросил его и
+   *  перезапустил игру С НАЧАЛА; родитель должен считать сейв отсутствующим — баннер и гейт
+   *  кодовых условий («СОХРАНЕНИЕ НЕ НАЙДЕНО», v0.190) включаются сами. */
+  onSaveDropped?: () => void;
   /** Пользовательская раскладка: для каждой кнопки — индекс RetroPad и выбранная
    *  клавиша (e.key, нижний регистр). Применяется слоем переназначения, не трогая
    *  внутренние настройки ядра. */
@@ -150,6 +156,8 @@ export default function SegaBox({
   const frameRef = useRef<HTMLIFrameElement>(null);
   const onSettingsFailRef = useRef(onSettingsFail);
   onSettingsFailRef.current = onSettingsFail;
+  const onSaveDroppedRef = useRef(onSaveDropped);
+  onSaveDroppedRef.current = onSaveDropped;
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   // номер текущей попытки загрузки ядра (виден в оверлее «ЗАГРУЗКА ЯДРА SEGA…»)
   const [loadAttempt, setLoadAttempt] = useState(0);
@@ -178,6 +186,7 @@ export default function SegaBox({
   // получили ли хоть одно «hello» от iframe (для точного сторожевого таймера)
   const gotHelloRef = useRef(false);
   const wasmFixRef = useRef(false); // v0.128: аварийную чистку кэша EmulatorJS делаем ОДИН раз за жизнь компонента
+  const stateDroppedRef = useRef(false); // v0.208: несовместимое сохранение уже сброшено (старт с начала)
   const badRomRef = useRef(false); // v0.128: ром пустой/битый — не перезапускать автоповтором, показать внятную ошибку
   const romNameRef = useRef('game.' + (ext || 'md'));
   const romDataRef = useRef(romData);
@@ -305,7 +314,17 @@ export default function SegaBox({
       if (d.type === 'ejs-fatal') {
         /* v0.128: ядро упало с WASM-ошибкой («null function» — битый кэш ядра с переполненного
            диска). Один раз за жизнь компонента: перемонтируем iframe (освобождает базы),
-           чистим кэши EmulatorJS, перемонтируем ещё раз — уже с чистым кэшем. */
+           чистим кэши EmulatorJS, перемонтируем ещё раз — уже с чистым кэшем.
+           v0.208: ЕСЛИ краш повторился при впечённом сохранении — состояние НЕСОВМЕСТИМО
+           с ядром («function signature mismatch»: сейв создан другой сборкой ядра — сайт
+           обновился, ядро докачалось с другого источника). Лечение v0.128 уже потрачено,
+           и каждый перезапуск С ЭТИМ ЖЕ сейвом падает снова — вечный экран «ЯДРО
+           ЭМУЛЯТОРА ПОВРЕЖДЕНО», задание неиграбельно (а при поимке Френди — вечное
+           перетаскивание между приставками: задание открывается, ядро падает, игра
+           «не запускается»). Роняем состояние: ядро стартует С НАЧАЛА рома — задание
+           играбельно; родителю уходит onSaveDropped (баннер «СОХРАНЕНИЕ…» + гейт кодовых
+           условий как в v0.190). Лечится на будущее: пересохранить задание в редакторе
+           на текущей версии сайта. */
         if ((d.wasm ?? 0) === 1 && !wasmFixRef.current) {
           wasmFixRef.current = true;
           useApp.getState().toast('Ядро эмулятора повреждено в кэше браузера — чищу кэш эмулятора и перезапускаю…', 'info');
@@ -314,6 +333,12 @@ export default function SegaBox({
             await wipeEmulatorCache();
             setBootTick((t) => t + 1); // перезапуск на чистом кэше
           })();
+        } else if ((d.wasm ?? 0) === 1 && bootStateRef.current && !stateDroppedRef.current) {
+          stateDroppedRef.current = true;
+          bootStateRef.current = null;
+          useApp.getState().toast('Сохранение несовместимо с ядром эмулятора — игра перезапущена С НАЧАЛА (кодовые условия отключены)', 'err');
+          try { onSaveDroppedRef.current?.(); } catch { /* колбэк не критичен */ }
+          setBootTick((t) => t + 1); // перезапуск БЕЗ состояния — со свежей памяти
         }
         return;
       }

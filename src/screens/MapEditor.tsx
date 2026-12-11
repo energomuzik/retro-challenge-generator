@@ -196,7 +196,7 @@ const TOOLS: { key: Tool; label: string; hint: string }[] = [
   { key: 'boss', label: 'Босс', hint: 'вшейте босса в карту (спойлер «Боссы» слева), выберите его и кликните по карте — босс встанет на ячейку: живёт (idle), реагирует на победы/поражения игроков в радиусе' },
   { key: 'wall', label: 'Стена', hint: 'НЕВИДИМАЯ стена (JOURNEY, JOURNEY SOLO, QUEST, QUEST SOLO и RUBG): протяните прямоугольник — фишка не сможет зайти внутрь. Клик по стене — выбрать и тянуть. В игре стены НЕ видны; выполненный квест NPC может СНЯТЬ стену' },
   { key: 'npc', label: 'NPC', hint: 'вшейте NPC в карту (спойлер «🧑 NPC» слева), выберите его и кликните по карте — интерактивный персонаж режима QUEST: диалоговое дерево, квесты с наградами, снятие стен, радиус звука. Клик по уже стоящему — выбрать и тянуть' },
-  { key: 'portal', label: 'Портал', hint: 'ТЕЛЕПОРТ между плитками: протяните зону входа, затем кликните по карте (можно на другой плитке — переключите её в панели «Плитки и порталы») — куда переносить. В JOURNEY фишка, войдя в зону, мгновенно переносится. Клик по порталу — выбрать и тянуть' },
+  { key: 'portal', label: 'Портал', hint: 'ТЕЛЕПОРТ между плитками: протяните зону входа, затем кликните по карте (можно на другой плитке — переключите её в панели «Плитки и порталы») — куда переносить. В JOURNEY фишка, войдя в зону, мгновенно переносится. Клик по порталу — выбрать и тянуть. В панели «Плитки и порталы» у выбранного портала: 🔒 скрытый (виден после использования), 👁 обнаружение всем, ⇄ двусторонний' },
   { key: 'erase', label: 'Ластик', hint: 'клик или протяни с зажатой кнопкой — убирает ТАЙЛЫ под курсором. Ячейки, анимации и стены ластик не трогает: выдели и нажми Delete' },
   { key: 'pan', label: 'Рука', hint: 'двигать камеру (колесо — зум под курсором)' },
 ];
@@ -3259,7 +3259,7 @@ export default function MapEditor() {
           }
           // подпись
           const fs = 8 / v.zoom;
-          const label = `ПОРТАЛ ${idx + 1}${hasT ? (PSz ? ` → ПЛИТКА ${plateNumOf(pz.tx!, pz.ty!)}` : ' → ТОЧКА') : ' — укажите ТОЧКУ!'}`;
+          const label = `ПОРТАЛ ${idx + 1}${pz.hide ? ' 🔒СКРЫТ' : ''}${pz.twoWay ? ' ⇄' : ''}${hasT ? (PSz ? ` → ПЛИТКА ${plateNumOf(pz.tx!, pz.ty!)}` : ' → ТОЧКА') : ' — укажите ТОЧКУ!'}`;
           ctx.save();
           ctx.font = `${fs}px "Press Start 2P", monospace`;
           ctx.textAlign = 'left';
@@ -3268,6 +3268,13 @@ export default function MapEditor() {
           ctx.fillRect(cx - tw / 2, pz.y + pz.h + 3 / v.zoom, tw, fs + 5 / v.zoom);
           ctx.fillStyle = selected ? '#ffcf3f' : 'rgba(216,180,255,0.95)';
           ctx.fillText(label, cx - tw / 2 + 3 / v.zoom, pz.y + pz.h + 3 / v.zoom + fs + 2 / v.zoom);
+          if (pz.twoWay && hasT) {
+            // v0.208: у точки перехода двустороннего портала — маркер «⇄ ОБРАТНО»
+            ctx.font = `${fs}px "Press Start 2P", monospace`;
+            ctx.textAlign = 'center';
+            ctx.fillStyle = 'rgba(233,220,255,0.95)';
+            ctx.fillText('⇄ ОБРАТНО', pz.tx!, pz.ty! - Math.max(10, 12 / v.zoom));
+          }
           ctx.restore();
         };
         for (let pi = 0; pi < (m.portals ?? []).length; pi++) {
@@ -5027,10 +5034,28 @@ export default function MapEditor() {
                         <PxBtn color="coral" small className="w-full" onClick={disablePlates}>Убрать разбивку (одно поле)</PxBtn>
                       </>
                     )}
-                    <p className="text-[10px] text-faint leading-tight border-t-2 border-edge pt-1.5">ПОРТАЛ (инструмент «Портал»): протяните зону входа, затем кликните по карте — куда переносить (плитку переключите навигатором выше). Фишка войдёт в зону — мгновенный перенос. Работает в JOURNEY при свободном хождении; в CLASSIC/SKILL связывайте плитки стрелками «Переход» между ячейками — их прыжок достаёт до любой плитки. Клик по порталу — выбрать/тянуть, Delete — удалить.</p>
+                    <p className="text-[10px] text-faint leading-tight border-t-2 border-edge pt-1.5">ПОРТАЛ (инструмент «Портал»): протяните зону входа, затем кликните по карте — куда переносить (плитку переключите навигатором выше). Фишка войдёт в зону — мгновенный перенос. Работает в JOURNEY при свободном хождении; в CLASSIC/SKILL связывайте плитки стрелками «Переход» между ячейками — их прыжок достаёт до любой плитки. Клик по порталу — выбрать/тянуть, Delete — удалить. У выбранного портала три переключателя: 🔒 скрытый (в игре не виден до первого прыжка), 👁 обнаружить всем (или только прыгнувшему), ⇄ двусторонний (из точки перехода обратно в центр зоны).</p>
                     {selPortal !== null && (map.portals ?? [])[selPortal] && (
                       <div className="border-2 border-gold/50 px-2 py-1.5 space-y-1.5">
                         <div className="text-[10px] text-gold font-display uppercase">Портал {selPortal + 1}{(map.portals![selPortal].tx !== undefined ? ` → плитка ${plateNumOf(map.portals![selPortal].tx!, map.portals![selPortal].ty!)}` : ' — без точки перехода')}</div>
+                        {/* v0.208 НАСТРОЙКИ ПОРТАЛА (заказчик: «никаких тебе опции невидимости, ни двухстороннего портала») */}
+                        <label className="flex items-start gap-1.5 text-[10px] text-dim leading-tight cursor-pointer" title="Зону и свечение НЕ ВИДНО в игре, пока порталом не воспользовались. Прыжок работает как обычно — сюрприз-телепорт">
+                          <input type="checkbox" className="mt-0.5 accent-[var(--tw-color-magma,#ff5d73)]" checked={!!map.portals![selPortal].hide}
+                            onChange={(ev) => updPortal(selPortal, ev.target.checked ? { hide: true } : { hide: undefined, revealAll: undefined })} />
+                          <span>🔒 Скрытый портал — в игре НЕ ВИДЕН, пока им не воспользовались</span>
+                        </label>
+                        {!!map.portals![selPortal].hide && (
+                          <label className="flex items-start gap-1.5 text-[10px] text-dim leading-tight cursor-pointer ml-4" title="Кто увидит скрытый портал после первого прыжка: только тот, кто прыгнул, — или ВСЕ игроки сразу">
+                            <input type="checkbox" className="mt-0.5 accent-[var(--tw-color-magma,#ff5d73)]" checked={!!map.portals![selPortal].revealAll}
+                              onChange={(ev) => updPortal(selPortal, { revealAll: ev.target.checked || undefined })} />
+                            <span>👁 обнаружить ВСЕМ игрокам при использовании (иначе — только прыгнувшему)</span>
+                          </label>
+                        )}
+                        <label className="flex items-start gap-1.5 text-[10px] text-dim leading-tight cursor-pointer" title="Точка перехода работает и в ОБРАТНУЮ сторону: если фишка войдёт в неё СНОВА (выйдет и вернётся), она вернётся в центр зоны входа. Мгновенного отскока нет">
+                          <input type="checkbox" className="mt-0.5 accent-[var(--tw-color-magma,#ff5d73)]" checked={!!map.portals![selPortal].twoWay}
+                            onChange={(ev) => updPortal(selPortal, { twoWay: ev.target.checked || undefined })} />
+                          <span>⇄ Двусторонний — из точки перехода можно вернуться в центр зоны</span>
+                        </label>
                         <PxBtn color="sky" small className="w-full" onClick={() => { setPickTargetFor(selPortal); sfx.click(); }}>Указать точку перехода заново</PxBtn>
                         <PxBtn color="coral" small className="w-full" onClick={() => removePortal(selPortal)}>{Ic.trash(12)} Удалить портал</PxBtn>
                       </div>
