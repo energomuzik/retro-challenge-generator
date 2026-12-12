@@ -1890,7 +1890,15 @@ export function applyAction(s0: GameSession, a: Action, map: GameMap, opts: Game
        только что — ещё FRENDY_TASK_GRACE_MS), Френди НЕ ТРОГАЕТ вовсе — не бьёт,
        не ловит, не выбирает целью. Раньше он продолжал бить и откидывать на другие
        ячейки прямо во время выполнения задания (жалоба заказчика). */
-    const busy = (pid: string): boolean => !!s.qJobs?.[pid] || (f.taskSafeUntil?.[pid] ?? 0) > now;
+    /* v0.209 ФРЕНДИ-ЦИКЛ ПОЧИНЕН (заказчик: «френди ловит тебя и оттаскивает к приставке, но не
+       запускает игру, а постоянно перетаскивает к другой приставке, и таким образом просто
+       убивает»): жертва С МАРКЕРОМ перетаскивания (s.frendyCatch) была ДОСТУПНА ДЛЯ НОВОЙ
+       ЛОВЛИ — в ярости Френди не растворяется и ловил её ЗАНОВО прямо посреди несения,
+       маркер ПЕРЕЗАПИСЫВАЛСЯ (новая приставка + новый срок), открытие задания переносилось
+       бесконечно: задание не открывалось НИКОГДА, а каждое повторное поимка била фишку.
+       Теперь тащат ПРЯМО СЕЙЧАС = busy: цель недоступна, пока маркер не снят (снимает
+       frendyCatchOpen при открытии задания). */
+    const busy = (pid: string): boolean => !!s.qJobs?.[pid] || (f.taskSafeUntil?.[pid] ?? 0) > now || !!s.frendyCatch?.[pid];
     /* v0.140: герой ЗАНЯТ (открыт ИНВЕНТАРЬ — клиент шлёт frendyBusy-пульс): Френди это ЧУЕТ —
        переключается на копающегося в рюкзаке и телепортируется к нему с атакой (заказчик:
        «когда герой занят и лазит в инвентаре и стоит»). Щит задания (busy) сильнее — их не трогаем. */
@@ -2026,7 +2034,7 @@ export function applyAction(s0: GameSession, a: Action, map: GameMap, opts: Game
     const tgtCatchable = !s.qJobs?.[tgt.id] && (b.punish || !((f.taskSafeUntil?.[tgt.id] ?? 0) > now));
     if (wantCatch && !immune && tgtCatchable && dist < FRENDY_CATCH_RANGE) b.holdMs += 400;
     else b.holdMs = Math.max(0, b.holdMs - 400);
-    if (wantCatch && !immune && tgtCatchable && b.holdMs >= FRENDY_CATCH_HOLD) {
+    if (wantCatch && !immune && tgtCatchable && !s.frendyCatch?.[tgt.id] && b.holdMs >= FRENDY_CATCH_HOLD) { // v0.209: уже тащат — повторная ловля запрещена (маркер не перезаписывать)
       b.fx = 'catch'; b.fxTs = now;
       f.fx = { kind: 'catch', who: tgt.id, ts: now }; // v0.130: fx на уровне состояния — босс ниже обнулится, а звук/вспышка поимки клиенты ДОЛЖНЫ увидеть
       f.caught = f.caught ?? {}; // v0.124: счётчик поимок — попадёт в титры (сколько раз Френди кого ловил)

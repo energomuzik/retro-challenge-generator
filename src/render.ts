@@ -1168,6 +1168,29 @@ export function drawBoard(ctx: CanvasRenderingContext2D, map: GameMap, o: BoardD
       ctx.fill();
       ctx.restore();
     }
+    /* v0.209 ДВУСТОРОННИЙ ПОРТАЛ (заказчик: «в двухсторонних порталах надо рисовать портал
+       с двух сторон»): у ТОЧКИ ПЕРЕХОДА рисуем второй, круглый портал с мини-воронкой —
+       из него фишка вернётся в центр зоны. Видимость как у самого портала (скрытый — до
+       обнаружения не виден; в редакторе виден автору всегда). */
+    if (pz.twoWay && pz.tx !== undefined && pz.ty !== undefined && (pSeen || pAuthor)) {
+      const rp = 0.5 + 0.5 * Math.sin(o.time / 380 + pz.tx * 0.01);
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(pz.tx, pz.ty, 22, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(192,122,255,${(0.08 + 0.08 * rp).toFixed(3)})`;
+      ctx.fill();
+      ctx.setLineDash([9, 6]);
+      ctx.strokeStyle = `rgba(192,122,255,${(0.5 + 0.3 * rp).toFixed(3)})`;
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+      ctx.translate(pz.tx, pz.ty);
+      ctx.rotate(o.time / 900);
+      ctx.strokeStyle = `rgba(216,180,255,${(0.55 + 0.3 * rp).toFixed(3)})`;
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(0, 0, 11, 0.35, Math.PI * 1.45); ctx.stroke();
+      ctx.beginPath(); ctx.arc(0, 0, 6, 0.35, Math.PI * 1.45); ctx.stroke();
+      ctx.restore();
+    }
     if (pz.hide && pAuthor) {
       // v0.208: пометка «СКРЫТ» для автора редактора (в игре этот портал не виден никому)
       ctx.save();

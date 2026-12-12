@@ -155,15 +155,22 @@ const taskSaveFetch = async (
   cancelled: () => boolean,
 ): Promise<unknown> => {
   if (!saveId) return null;
+  /* v0.209 СЕЙВ ОТ ДРУГОГО РОМА: SaveDef хранит romId, для которого сейв записан. Если он НЕ
+     совпадает с ромом задания (перепривязка сейва к ячейке с другим ромом — частый случай:
+     «сделал ячейку с контрой и этим сохранением»), состояние НЕ грузим вовсе — на чужом роме
+     оно роняет ядро («function signature mismatch») и лечится только перезаписью. Возвращаем
+     null: баннер «СОХРАНЕНИЕ… НЕ НАЙДЕНО ИЛИ ОТ ДРУГОГО РОМА» + гейт кодовых условий v0.190. */
+  const full = saveId ? await idbGet<SaveDef>('saves', saveId) : null;
+  if (full?.romId && full.romId !== romId) return null;
   for (let i = 0; i < 4; i++) {
     const st = useApp.getState();
-    const hit = st.saveCache[saveId] ?? (await idbGet<SaveDef>('saves', saveId))?.state ?? null;
+    const hit = st.saveCache[saveId] ?? full?.state ?? null;
     if (hit || cancelled()) return hit;
     if (i === 0 && askHost) st.room?.send('needRom', { romId, saveId });
     await new Promise((r) => setTimeout(r, 1500));
   }
   const st = useApp.getState();
-  return st.saveCache[saveId] ?? (await idbGet<SaveDef>('saves', saveId))?.state ?? null;
+  return st.saveCache[saveId] ?? full?.state ?? null;
 };
 
 
@@ -6425,7 +6432,7 @@ export default function GameScreen() {
                         : 'Режим доверия — победа и поражение на твоей совести. Каждый игрок проходит задания САМ: выполненные засчитываются только тебе (цели концовок и квестов — личные).'}</p>
                       {myQTask?.saveId && !qSaveState && qRomBuf && (
                         <p className="font-pixel text-[8px] text-coral text-center leading-relaxed border-2 border-[rgba(255,93,115,0.45)] px-2 py-2">
-                          ⚠ СОХРАНЕНИЕ ЗАДАНИЯ НЕ НАЙДЕНО — игра началась С НАЧАЛА. Автопроверка кодовых условий ОТКЛЮЧЕНА
+                          ⚠ СОХРАНЕНИЕ ЗАДАНИЯ НЕ НАЙДЕНО ИЛИ ОНО ОТ ДРУГОГО РОМА — игра началась С НАЧАЛА. Автопроверка кодовых условий ОТКЛЮЧЕНА
                           (ложный провал «HP == 0» на старте больше не сработает). Перезайдите в комнату / перекачайте карту —
                           сохранение догрузится от хоста, и задание начнётся из него.
                         </p>

@@ -599,7 +599,7 @@ class EmulatorJS {
                 }
             }
 
-            let legacy = (this.supportsWebgl2 && this.webgl2Enabled ? "" : "-legacy");
+            let legacy = (window.EJS_forceLegacyCore === true ? "-legacy" : window.EJS_forceLegacyCore === false ? "" : (this.supportsWebgl2 && this.webgl2Enabled ? "" : "-legacy")); // v0.209: принудительный вариант сборки ядра (подбор под сохранение — SegaBox)
             let filename = this.getCore() + (threads ? "-thread" : "") + legacy + "-wasm.data";
             if (!this.debug) {
                 const result = await this.storage.core.get(filename);

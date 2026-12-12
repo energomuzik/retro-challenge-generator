@@ -187,6 +187,13 @@ export default function SegaBox({
   const gotHelloRef = useRef(false);
   const wasmFixRef = useRef(false); // v0.128: аварийную чистку кэша EmulatorJS делаем ОДИН раз за жизнь компонента
   const stateDroppedRef = useRef(false); // v0.208: несовместимое сохранение уже сброшено (старт с начала)
+  /* v0.209 ПОДБОР СБОРКИ ЯДРА ПОД СОХРАНЕНИЕ: у каждого ядра EmulatorJS ДВА варианта сборки —
+     современная и legacy (выбор зависит от WebGL2/драйвера в момент запуска). Сохранение
+     связывается со СБОРКОЙ: записанное на одной — навсегда падает на другой с «function
+     signature mismatch» (пересборки на CDN 3–10 декабря и смена драйвера/браузера делают
+     это ОРГАННО). Лестница при краше с впечённым сейвом: краш1 → пробуем legacy, краш2 →
+     современную, краш3 → сейв действительно бит → сброс (старт с начала). */
+  const coreVariantRef = useRef(0); // 0 = авто (по браузеру), 1 = legacy, 2 = современная
   const badRomRef = useRef(false); // v0.128: ром пустой/битый — не перезапускать автоповтором, показать внятную ошибку
   const romNameRef = useRef('game.' + (ext || 'md'));
   const romDataRef = useRef(romData);
@@ -238,7 +245,7 @@ export default function SegaBox({
     const opts = useApp.getState().options;
     const volume = Math.max(0, Math.min(1, opts.emuVolume ?? 1));
     const nonce = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
-    return buildHtml(resolvedCore, padFamily, volume, CORE_BASES, bootStateRef.current, nonce, remapJsonRef.current, chaosJsonRef.current, ntscModeRef.current, showFpsRef.current);
+    return buildHtml(resolvedCore, padFamily, volume, CORE_BASES, bootStateRef.current, nonce, remapJsonRef.current, chaosJsonRef.current, ntscModeRef.current, showFpsRef.current, coreVariantRef.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resolvedCore, padFamily, romData, bootTick]);
 
@@ -325,7 +332,36 @@ export default function SegaBox({
            играбельно; родителю уходит onSaveDropped (баннер «СОХРАНЕНИЕ…» + гейт кодовых
            условий как в v0.190). Лечится на будущее: пересохранить задание в редакторе
            на текущей версии сайта. */
-        if ((d.wasm ?? 0) === 1 && !wasmFixRef.current) {
+        if ((d.wasm ?? 0) === 1 && bootStateRef.current && coreVariantRef.current === 0) {
+          /* v0.209 краш1 С ВПЕЧЁННЫМ СОХРАНЕНИЕМ: кэш ядра НЕ ТРОГАЕМ (он мог быть СОВМЕСТИМ
+             с сейвом — v0.128-чистка его безвозвратно уничтожала!). Пробуем ДРУГУЮ сборку ядра:
+             сейвы связываются со сборкой (legacy/современная — см. coreVariantRef). */
+          wasmFixRef.current = true;
+          coreVariantRef.current = 1;
+          useApp.getState().toast('Сохранение не подошло этой сборке ядра — пробую сборку legacy…', 'info');
+          setBootTick((t) => t + 1); // простой перезапуск с тем же сейвом и другой сборкой
+        } else if ((d.wasm ?? 0) === 1 && bootStateRef.current && coreVariantRef.current === 1) {
+          coreVariantRef.current = 2;
+          useApp.getState().toast('Сохранение не подошло сборке legacy — пробую современную сборку ядра…', 'info');
+          setBootTick((t) => t + 1);
+        } else if ((d.wasm ?? 0) === 1 && bootStateRef.current && !stateDroppedRef.current) {
+          /* v0.208 краш3: обе сборки упали — сейв действительно бит/чужой. Сбрасываем и
+             стартуем С НАЧАЛА (родителю onSaveDropped → баннер + гейт кодовых условий v0.190).
+             Кэш ядра чистим ТОЛЬКО здесь: сейв уже сброшен, совместимая сборка не теряется,
+             а битая запись кэша (v0.128) вылечится перекачкой с сайта. */
+          stateDroppedRef.current = true;
+          coreVariantRef.current = 0;
+          bootStateRef.current = null;
+          console.warn('ejs-fatal: сейв сброшен после трёх крашей, отпечаток:', (d as { msg?: string }).msg ?? 'нет'); // v0.209: стек для диагностики
+          useApp.getState().toast('Сохранение повреждено или от другой игры — игра перезапущена С НАЧАЛА (кодовые условия отключены)', 'err');
+          try { onSaveDroppedRef.current?.(); } catch { /* колбэк не критичен */ }
+          void (async () => {
+            setBootTick((t) => t + 1); // закрыть старый iframe — отпустить базы EmulatorJS
+            await wipeEmulatorCache();
+            setBootTick((t) => t + 1); // перезапуск на чистом кэше
+          })();
+        } else if ((d.wasm ?? 0) === 1 && !wasmFixRef.current) {
+          /* v0.128 краш БЕЗ сохранения («null function» — битый кэш ядра): как было */
           wasmFixRef.current = true;
           useApp.getState().toast('Ядро эмулятора повреждено в кэше браузера — чищу кэш эмулятора и перезапускаю…', 'info');
           void (async () => {
@@ -333,12 +369,6 @@ export default function SegaBox({
             await wipeEmulatorCache();
             setBootTick((t) => t + 1); // перезапуск на чистом кэше
           })();
-        } else if ((d.wasm ?? 0) === 1 && bootStateRef.current && !stateDroppedRef.current) {
-          stateDroppedRef.current = true;
-          bootStateRef.current = null;
-          useApp.getState().toast('Сохранение несовместимо с ядром эмулятора — игра перезапущена С НАЧАЛА (кодовые условия отключены)', 'err');
-          try { onSaveDroppedRef.current?.(); } catch { /* колбэк не критичен */ }
-          setBootTick((t) => t + 1); // перезапуск БЕЗ состояния — со свежей памяти
         }
         return;
       }
@@ -608,7 +638,9 @@ export default function SegaBox({
   );
 }
 
-function buildHtml(core: string, padFamily: PadFamily, volume: number, bases: string[], bootStateB64: string | null, nonce: string, remapJson: string, chaosJson: string, ntscMode: number, showFps: boolean): string {
+function buildHtml(core: string, padFamily: PadFamily, volume: number, bases: string[], bootStateB64: string | null, nonce: string, remapJson: string, chaosJson: string, ntscMode: number, showFps: boolean, coreVariant: number): string {
+  /* coreVariant: 0 = авто (по браузеру), 1 = принудительно legacy, 2 = принудительно современная —
+     v0.209 подбор сборки ядра под сохранение (window.EJS_forceLegacyCore, патч в emulator.js). */
   // Внутренний документ: чистое окно без тулбара, общается с хостом через postMessage.
   // Ром приходит сообщением 'boot' как ArrayBuffer; blob-URL создаётся ВНУТРИ iframe —
   // с именем и расширением файла (иначе ядро стартует «пустым» и показывает меню RetroArch).
@@ -945,6 +977,7 @@ function buildHtml(core: string, padFamily: PadFamily, volume: number, bases: st
     '  if(applied<remapSpec.length&&remapTries<12){setTimeout(remapPump,500);}',
     '}',
     `window.EJS_pathtodata=${JSON.stringify(bases[0])};`,
+    `window.EJS_forceLegacyCore=${coreVariant === 1 ? 'true' : coreVariant === 2 ? 'false' : 'undefined'};`, // v0.209: сборка ядра под сохранение
     'window.EJS_language="ru";',
     'window.EJS_backgroundText="";',
     'window.EJS_backgroundColor="#0b0e1c";',
@@ -1002,11 +1035,13 @@ function buildHtml(core: string, padFamily: PadFamily, volume: number, bases: st
     // (2) WASM-ошибки («null function» — битый кэш ядра, см. чистку в SegaBox.tsx) —
     //     помечаем «ЯДРО…» и сообщаем наружу (ejs-fatal) для автолечения;
     // (3) прочее — как раньше.
-    'window.onerror=function(m){var s=String(m||"");',
+    'window.onerror=function(m,src,line,col,err){var s=String(m||"");var st="";try{st=(err&&err.stack)||"";}catch(_e){}',
+    '  var fp="";try{if(st){var ls=st.split("\\n").filter(function(x){return x.indexOf("wasm")>=0||x.indexOf("RuntimeError")>=0||x.indexOf("signature")>=0;});fp=(ls[0]||"").trim().slice(0,200);}}catch(_e2){}', // v0.209: стек-отпечаток краша
     '  if(s.indexOf("TypeError")>=0&&(s.indexOf("(reading \'id\')")>=0||s.indexOf("(reading \'index\')")>=0)){try{console.warn("глюк геймпада EmulatorJS — подавлен:",s);}catch(e0){}return;}',
     '  var wasm=/null function|RuntimeError|memory access|abort\\(/.test(s);',
-    '  try{showErr((wasm?"ЯДРО ЭМУЛЯТОРА ПОВРЕЖДЕНО: ":"Ошибка эмулятора: ")+m);}catch(e){}',
-    '  try{parent.postMessage({type:"ejs-fatal",wasm:wasm?1:0},"*");}catch(e2){}};',
+    '  try{showErr((wasm?"ЯДРО ЭМУЛЯТОРА ПОВРЕЖДЕНО: ":"Ошибка эмулятора: ")+m+(fp?" | "+fp:""));}catch(e){}',
+    '  try{console.warn("ejs-fatal:",s,fp||st.slice(0,600));}catch(e3){}', // v0.209: полный стек — в консоль браузера
+    '  try{parent.postMessage({type:"ejs-fatal",wasm:wasm?1:0,msg:(s+" "+fp).slice(0,280)},"*");}catch(e2){}};',
 
     // -------- пауза: каскад методов + повторы, пока ядро поднимается --------
     'function doPause(p){',
