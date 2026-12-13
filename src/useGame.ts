@@ -35,13 +35,37 @@ function reportSync(room: Room, pct: number) {
    городами) — и всё молча замирает на 0%. режем на кусочки ~48 КБ: они проходят
    по любому каналу, полоска загрузки двигается по-настоящему, а повреждённый/
    недокачанный набор можно перезапросить («needResend») — как в торрентах. */
-const CHUNK_SIZE = 48 * 1024;
+/* v0.210: кусочек ещё меньше (16 КБ вместо 48 КБ): у части провайдеров РФ режется UDP-путь
+   с крупными SCTP-сообщениями — мелкие проходят, большие молча выпадают, и полоска гостя
+   навсегда стоит на 0% (карта не едет, хотя игрок в комнате виден). */
+const CHUNK_SIZE = 16 * 1024;
 const CHUNK_TTL = 120_000; // собранный набор живёт 2 мин, потом чистим
 
 const rxChunks = new Map<string, { parts: string[]; got: number; n: number; timer: number }>();
 /* последние отправленные наборы — чтобы ответить на needResend без пересборки */
 const txCache = new Map<string, { t: string; json: string }>();
 
+/* v0.210 ПЛАВНАЯ ОТПРАВКА: раньше все куски уходили ОДНИМ ЗАЛПОМ (сотни сообщений в один тик).
+   На «узких»/DPI-путях залп захлёбывался: буфер SCTP раздувался, куски уезжали вечно или
+   канал вовсе замирал — у гостя навсегда 0%. Теперь куски идут очередью малыми партиями
+   (2 куска × 16 КБ каждые 40 мс ≈ 800 КБ/с) — карта 5 МБ едет ~7 с, ровно и без рывков. */
+const bigQueue: Array<{ room: Room; msg: { key: string; t: string; i: number; n: number; part: string } }> = [];
+let bigPump: number | null = null;
+function enqueueChunk(room: Room, msg: { key: string; t: string; i: number; n: number; part: string }) {
+  bigQueue.push({ room, msg });
+  if (bigPump !== null) return;
+  bigPump = window.setInterval(() => {
+    if (!bigQueue.length) {
+      window.clearInterval(bigPump!);
+      bigPump = null;
+      return;
+    }
+    for (let k = 0; k < 2 && bigQueue.length; k++) {
+      const it = bigQueue.shift()!;
+      try { it.room.send('chunk', it.msg); } catch { /* канал заглох — сторож гостя перепросит */ }
+    }
+  }, 40);
+}
 export function sendBig(room: Room, t: string, p: unknown) {
   const json = JSON.stringify(p);
   const n = Math.max(1, Math.ceil(json.length / CHUNK_SIZE));
@@ -52,7 +76,7 @@ export function sendBig(room: Room, t: string, p: unknown) {
     txCache.delete(oldest);
   }
   for (let i = 0; i < n; i++) {
-    room.send('chunk', { key, t, i, n, part: json.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE) });
+    enqueueChunk(room, { key, t, i, n, part: json.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE) });
   }
 }
 
@@ -61,7 +85,7 @@ function resendChunks(room: Room, key: string) {
   if (!e) return; // набор уже выдавлен из кэша — гость перезайдёт и получит заново через hello
   const n = Math.max(1, Math.ceil(e.json.length / CHUNK_SIZE));
   for (let i = 0; i < n; i++) {
-    room.send('chunk', { key, t: e.t, i, n, part: e.json.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE) });
+    enqueueChunk(room, { key, t: e.t, i, n, part: e.json.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE) });
   }
 }
 
@@ -213,6 +237,32 @@ export const streamBus = {
   on: (cb: StreamCb) => { streamListeners.add(cb); return () => { streamListeners.delete(cb); }; },
   emit: (p: StreamPacket) => { streamListeners.forEach((cb) => cb(p)); },
 };
+
+/* ---------- v0.210 СТОРОЖ ЗАГРУЗКИ У ГОСТЯ (syncStall) ----------
+   Полоска загрузки карты стоит на одном проценте дольше 15 с — путь «зализ»: куски выпадают
+   (DPI/узкий канал). Гость сам просит хоста переприслать данные ('syncStall', не чаще раза в
+   20 с); хост заново шлёт карту + библиотеку (недокачанные наборы у гостя вытесняются по TTL).
+   Гость видит плашку «загрузка буксует — перепрашиваю данные у хоста…». */
+let stallPct = -1;
+let stallChangedAt = 0;
+let stallAskedAt = 0;
+let stallWatch: number | null = null;
+function stallWatchStart() {
+  if (stallWatch !== null) return;
+  stallWatch = window.setInterval(() => {
+    const st = useApp.getState();
+    if (!st.room || st.room.isHost) return;
+    const pct = st.sync[st.room.selfId] ?? -1;
+    const now = Date.now();
+    if (pct !== stallPct) { stallPct = pct; stallChangedAt = now; }
+    if (pct >= 0 && pct < 100 && now - stallChangedAt > 15000 && now - stallAskedAt > 20000) {
+      stallAskedAt = now;
+      st.room.send('action', { t: 'syncStall' });
+      useApp.getState().toast('Загрузка буксует — перепрашиваю данные у хоста…', 'info');
+    }
+  }, 4000);
+}
+stallWatchStart(); // v0.210: сторож загрузки — включён всегда, сам молчит пока нет гостевой комнаты
 
 /* ---------- v0.163: ЛЁГКИЕ ОБНОВЛЕНИЯ ДВИЖЕНИЯ (jpos) ----------
    Раньше КАЖДЫЙ шаг фишки (journeyMove, ~6 сообщений/с на игрока) заставлял хоста
@@ -463,10 +513,12 @@ export function openRoom(code: string, isHost: boolean, initial: { session: Game
           if (h.screen === 'lobby' && next.phase !== 'lobby') h.setScreen('game');
           // карту рассылаем только когда она реально нужна/меняется: новому игроку (hello)
           // или при создании задания на лету (setCellTask). Это резко снижает трафик.
-          if (act.t === 'hello' || act.t === 'setCellTask') sendBig(room, 'map', h.sessionMap);
+          // v0.210: syncStall — у гостя застряла полоска загрузки (куски выпадают на узком
+          // пути), гость просит переприслать: шлём карту и библиотеку заново
+          if (act.t === 'hello' || act.t === 'setCellTask' || act.t === 'syncStall') sendBig(room, 'map', h.sessionMap);
           // при подключении игрока хост заранее раздаёт ромы и сохранения карты,
           // чтобы в игре задания открывались у всех мгновенно
-          if (act.t === 'hello') void sendLibrary(room, h.sessionMap);
+          if (act.t === 'hello' || act.t === 'syncStall') void sendLibrary(room, h.sessionMap);
           // если идёт сбор команды для восстановления — гостю нужен сохранённый ростер
           if (act.t === 'hello') {
             const rs = useApp.getState().resumeSnap;

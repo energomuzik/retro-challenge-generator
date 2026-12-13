@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp, getRomData } from '../store';
 import { EmuVolumeChip, Field, GhostBtn, Ic, Panel, PxBtn } from '../ui';
-import SegaBox, { type SegaApi } from '../SegaBox';
+import SegaBox, { nesCoreForRom, type SegaApi } from '../SegaBox';
 import CodeSearchModal from '../CodeSearch';
 import KeyBinder from '../KeyBinder';
 import { idbDel, idbDelMany, idbGet, idbPut, idbPutMany, uid, exportRomBase, importRomBase, type IdbPutEntry } from '../db';
@@ -1170,7 +1170,7 @@ export default function EmulatorLauncher() {
                           key={runKey}
                           romData={romBuf}
                           ext={realExt}
-                          core={isNes ? 'nes' : undefined}
+                          core={isNes ? nesCoreForRom(romBuf) : undefined}
                           remapSpec={remapSpec}
                           initialState={(runState as string | null) ?? null}
                           paused={emuPaused} // v0.186: настоящая пауза — SegaBox сам шлёт её ядру и рисует баннер «ПАУЗА»

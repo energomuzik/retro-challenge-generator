@@ -246,7 +246,32 @@ export function createRoom(
           if (!peer) return;
           const conn = peer.connect(chanName, { reliable: true });
           hostConn = conn;
+          /* v0.210 СТОРОЖ КАНАЛА ГОСТЯ: если канал данных не открылся за 12 с — на этом
+             пире он уже не откроется (ICE застрял в checking — прямой UDP-путь между
+             провайдерами не пробился). Раньше гость висел НАВСЕГДА. Теперь пересоздаём
+             пир: новый ICE-попытка с новым портом иногда пробивается, а сигнальный
+             сервер жив (код комнаты у хоста стабильный). */
+          let connOpened = false;
+          const chanWatch = window.setTimeout(() => {
+            if (connOpened || closed) return;
+            try { conn.close(); } catch { /* noop */ }
+            scheduleRetry(1500);
+          }, 12000);
+          try {
+            const pc = (conn as unknown as { peerConnection?: RTCPeerConnection }).peerConnection;
+            if (pc) {
+              pc.addEventListener?.('iceconnectionstatechange', () => {
+                if (pc.iceConnectionState === 'failed' && !connOpened && !closed) {
+                  window.clearTimeout(chanWatch);
+                  try { conn.close(); } catch { /* noop */ }
+                  scheduleRetry(1000);
+                }
+              });
+            }
+          } catch { /* peerConnection недоступен — работает только таймер */ }
           conn.on('open', () => {
+            connOpened = true;
+            window.clearTimeout(chanWatch);
             onlineLink = true;
             markSignal('online');
             while (guestQueue.length) {

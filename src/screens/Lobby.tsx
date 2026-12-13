@@ -1025,6 +1025,20 @@ function GuestWaitPanel({
         </>
       )}
 
+      {/* v0.210 СОВЕТЫ при долгом ожидании: у части провайдеров РФ режется прямой
+         UDP-путь (WebRTC) между городами — у одного игрока всё летает, у другого
+         навсегда «подключаемся». Показываем проверенные обходы. */}
+      {!failed && isGuest && tooLong && (
+        <div className="pixel-panel pixel-corners p-4 mt-5 text-left border-gold/40">
+          <div className="font-display uppercase tracking-wider text-gold text-sm mb-2">Долго не пробивается? Проверенные обходы:</div>
+          <div className="text-[12px] text-dim space-y-1.5 leading-relaxed">
+            <p>• У отстающего включить <span className="text-paper">сотовый интернет</span> (мобильные операторы часто пропускают то, что режет домашний провайдер).</p>
+            <p>• У отстающего включить <span className="text-paper">VPN или обходчик</span> (ByeDPI и т. п.) — туннель поднимает соединение над блокировкой UDP.</p>
+            <p>• Хост может включить <span className="text-paper">TURN для жёсткого NAT</span> (Опции → «Как устроена связь») — соединение пойдёт через релей по TCP 443.</p>
+            <p>• У всех одинаковый <span className="text-paper">канал</span> (чип «КАНАЛ:» в лобби хоста) и одинаковая версия игры.</p>
+          </div>
+        </div>
+      )}
       {!failed && (!isGuest || tooLong) && (
         <div className="mt-6">
           <GhostBtn onClick={onBack}>{Ic.back(14)} Вернуться в меню</GhostBtn>

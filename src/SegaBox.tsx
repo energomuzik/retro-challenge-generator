@@ -51,6 +51,22 @@ async function wipeEmulatorCache(): Promise<void> {
    применяется ПОСЛЕ старта ядра, и в этом окне игра живёт на свежей памяти. */
 export const emuBootStamp = { ts: 0 };
 
+/* v0.210 ЯДРО NES-РОМА ПО ЧИПУ: у fceumm СЛОМАНА загрузка сейвов игр на чипах Konami VRC
+   (мапперы 21–26: VRC2/VRC4/VRC6/VRC7): СОБСТВЕННОЕ сохранение такого рома падает при загрузке
+   «function signature mismatch» — воспроизведено на роме Contra (J) [!].nes (mapper 23, VRC2)
+   на чистом round-trip: записал → загрузил → краш, всегда и при любых регионах. Американская
+   Contra (мапперы не VRC) и Gimmick (Sunsoft FME-7, mapper 69) — работают. Ядро nestopia те же
+   сейвы для этого рома пишет и читает БЕЗ ошибок (проверено round-trip'ом). Поэтому NES-ром с
+   VRC-маппером запускается на nestopia — и в игре, и в «Запуске эмулятора» редактора. */
+export function nesCoreForRom(romData: ArrayBuffer | Uint8Array | null | undefined): 'nes' | 'nestopia' {
+  try {
+    const b = romData instanceof Uint8Array ? romData : romData ? new Uint8Array(romData) : null;
+    if (!b || b.length < 16 || b[0] !== 0x4e || b[1] !== 0x45 || b[2] !== 0x53 || b[3] !== 0x1a) return 'nes';
+    const mapper = ((b[7] & 0xf0) | (b[6] >> 4));
+    return mapper >= 21 && mapper <= 26 ? 'nestopia' : 'nes';
+  } catch { return 'nes'; }
+}
+
 export interface SegaApi {
   snapshot: () => Promise<string | null>; // base64-состояние ядра (живое, без перезапуска)
   /** Перезапуск ядра с применением сохранения (null = старт с начала).

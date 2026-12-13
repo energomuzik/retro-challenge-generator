@@ -26,6 +26,7 @@ function clampToTile(map: GameMap, x: number, y: number, fx: number, fy: number)
 export const modeAllowsWalls = (m: MapMode | undefined): boolean => isJourneyLike(m);
 
 export type Action =
+  | { t: 'syncStall' } // v0.210: гость просит переприслать карту+библиотеку (полоска загрузки застряла — куски выпадают на узком пути)
   | { t: 'hello'; id: string; name: string }
   | { t: 'ready'; id: string; ready: boolean }
   | { t: 'kick'; id: string }

@@ -8,7 +8,7 @@ import { effectLabel } from './TaskEditor';
 import { cardArt, cartridgeArt } from '../assets';
 import { cartImgSrcOf } from '../cartridge'; // v0.144: обложка/фото картриджа задания
 import { frendyConsoleImgOfRegion, frendyConsoleImg } from '../consoleAssets'; // v0.144/145: фото приставок (Dendy/Famicom/NES)
-import SegaBox, { emuBootStamp, type SegaApi } from '../SegaBox';
+import SegaBox, { emuBootStamp, nesCoreForRom, type SegaApi } from '../SegaBox';
 import { ensureTaskRom, yaCachedName } from '../yandexRoms';
 import { bgHit, isFloatT, oamHit, opOk, readAt } from '../memcode';
 import KeyBinder from '../KeyBinder';
@@ -5885,7 +5885,7 @@ export default function GameScreen() {
                             key={emuKey}
                             romData={romBuf}
                             ext={segExt}
-                            core={isSega ? undefined : 'nes'}
+                            core={isSega ? undefined : nesCoreForRom(romBuf)}
                             remapSpec={remapSpec}
                             chaos={activeChaos}
                             initialState={(saveState as string | null) ?? null}
@@ -6411,7 +6411,7 @@ export default function GameScreen() {
                       key={qEmuKey}
                       romData={qRomBuf}
                       ext={(qRomDef?.fileName.split('.').pop() ?? 'md').toLowerCase()}
-                      core={qRomDef?.ext === 'nes' ? 'nes' : undefined}
+                      core={qRomDef?.ext === 'nes' ? nesCoreForRom(qRomBuf) : undefined}
                       remapSpec={remapSpec}
                       chaos={myQTask?.chaos ? [myQTask.chaos] : []} /* v0.108: пакость задания действует и в личных окнах (Денди в VERSUS/Квесте) */
                       initialState={(qSaveState as string | null) ?? null}
@@ -6656,7 +6656,7 @@ export default function GameScreen() {
                       key={rEmuKey}
                       romData={rRomBuf}
                       ext={(rRomDef?.fileName.split('.').pop() ?? 'md').toLowerCase()}
-                      core={rRomDef?.ext === 'nes' ? 'nes' : undefined}
+                      core={rRomDef?.ext === 'nes' ? nesCoreForRom(rRomBuf) : undefined}
                       remapSpec={remapSpec}
                       chaos={myRubgTask?.chaos ? [myRubgTask.chaos] : []} /* v0.108: пакость задания действует и в РУБГ */
                       initialState={(rSaveState as string | null) ?? null}
