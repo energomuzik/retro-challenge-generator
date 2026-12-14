@@ -6,8 +6,8 @@ import type { GameMap, RomDef, SaveDef } from './types';
 // v5: добавлено 'bossAnims' (боссы: idle + реакции на победу/поражение со звуками)
 // v6: добавлено 'challenges' (свои челленджи из мастера «Создать челлендж»)
 // v7: добавлено 'npcAnims' (NPC режима QUEST: клип IDLE + клип «квест выполнен»)
-const DB_VERSION = 7;
-export const STORES = ['tiles', 'maps', 'roms', 'saves', 'blobs', 'sessions', 'tokens', 'anims', 'animTiles', 'animGroups', 'sounds', 'bossAnims', 'challenges', 'npcAnims'] as const;
+const DB_VERSION = 8; // v8: v0.211 — 'bbfiles' (файлы чёрного ящика)
+export const STORES = ['tiles', 'maps', 'roms', 'saves', 'blobs', 'sessions', 'tokens', 'anims', 'animTiles', 'animGroups', 'sounds', 'bossAnims', 'challenges', 'npcAnims', 'bbfiles'] as const;
 export type StoreName = (typeof STORES)[number];
 
 let dbPromise: Promise<IDBDatabase> | null = null;
@@ -227,6 +227,7 @@ const de = (v: unknown): unknown => {
 export async function exportLibrary(): Promise<string> {
   const stores: Record<string, [string, unknown][]> = {};
   for (const s of STORES) {
+    if (s === 'bbfiles') continue; // v0.211: чёрный ящик не возится в бэкапе библиотеки — большие логи, скачиваются отдельно из Опций
     const all = await idbAll(s);
     stores[s] = all.map((e) => [e.key, ser(e.value)]);
   }

@@ -1,3 +1,4 @@
+import { bbLog } from './blackbox'; // v0.211 чёрный ящик
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from './store';
 import { seedCoreFromYandex, CORES_YANDEX_URL } from './yandexCores'; // v0.160: резерв ядер с Яндекс Диска автора
@@ -317,6 +318,7 @@ export default function SegaBox({
            внятная ошибка без автоповторов: перезагрузите ром в «Запусках эмулятора». */
         const rom = romDataRef.current;
         if (!rom || rom.byteLength < 512) {
+          bbLog('emu', 'badRom', { len: rom ? rom.byteLength : 0 }); // v0.211
           badRomRef.current = true;
           setBadRom(true);
           setStatus('error');
@@ -326,6 +328,7 @@ export default function SegaBox({
            держат грейс на загрузку сохранения: EJS_loadStateURL применяется ПОСЛЕ
            старта ядра, и в окне ~0.5–2 с игра живёт на свежей памяти (HP=0 и т.п.) */
         emuBootStamp.ts = Date.now();
+        bbLog('emu', 'bootStart', { variant: coreVariantRef.current, hasState: !!bootStateRef.current }); // v0.211
         frameRef.current?.contentWindow?.postMessage({ type: 'boot', rom: romDataRef.current, name: romNameRef.current }, '*');
       } catch { /* noop */ }
     };
@@ -335,6 +338,7 @@ export default function SegaBox({
       const d = e.data as { type?: string; state?: string | null; reqId?: string; wasm?: number } | null;
       if (!d || typeof d.type !== 'string') return;
       if (d.type === 'ejs-fatal') {
+        bbLog('emu', 'fatal', { wasm: d.wasm ?? 0, variant: coreVariantRef.current, hadState: !!bootStateRef.current, msg: (d as { msg?: string }).msg }); // v0.211 чёрный ящик
         /* v0.128: ядро упало с WASM-ошибкой («null function» — битый кэш ядра с переполненного
            диска). Один раз за жизнь компонента: перемонтируем iframe (освобождает базы),
            чистим кэши EmulatorJS, перемонтируем ещё раз — уже с чистым кэшем.

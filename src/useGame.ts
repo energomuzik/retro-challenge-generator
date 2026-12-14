@@ -1,4 +1,5 @@
 import { useApp, getRomData } from './store';
+import { bbLog } from './blackbox'; // v0.211 чёрный ящик
 import { createRoom, type Room } from './net';
 import { createHubRoom } from './hub';
 import { applyAction, type Action } from './engine';
@@ -81,6 +82,7 @@ export function sendBig(room: Room, t: string, p: unknown) {
 }
 
 function resendChunks(room: Room, key: string) {
+  bbLog('net', 'needResend', { key }); // v0.211 чёрный ящик
   const e = txCache.get(key);
   if (!e) return; // набор уже выдавлен из кэша — гость перезайдёт и получит заново через hello
   const n = Math.max(1, Math.ceil(e.json.length / CHUNK_SIZE));
@@ -102,6 +104,7 @@ function takeChunk(room: Room, c: { key: string; t: string; i: number; n: number
   if (st.parts[c.i] === undefined) {
     st.parts[c.i] = c.part;
     st.got++;
+    if (st.got === 1 && !room.isHost) bbLog('net', 'xferStart', { t: c.t, n: st.n }); // v0.211
   }
   const pct = Math.round((st.got / st.n) * 100);
   if (!room.isHost) {
@@ -112,9 +115,11 @@ function takeChunk(room: Room, c: { key: string; t: string; i: number; n: number
   if (st.got >= st.n) {
     clearTimeout(st.timer);
     rxChunks.delete(c.key);
+    bbLog('net', 'xferDone', { t: c.t, n: st.n }); // v0.211 чёрный ящик
     try {
       return JSON.parse(st.parts.join(''));
     } catch {
+      bbLog('net', 'xferBad', { t: c.t }); // v0.211: набор собрался, но битый — просим заново
       if (!room.isHost) room.send('action', { t: 'needResend', key: c.key });
       return null;
     }
@@ -258,6 +263,7 @@ function stallWatchStart() {
     if (pct >= 0 && pct < 100 && now - stallChangedAt > 15000 && now - stallAskedAt > 20000) {
       stallAskedAt = now;
       st.room.send('action', { t: 'syncStall' });
+      bbLog('net', 'syncStallAsk', { pct }); // v0.211 чёрный ящик
       useApp.getState().toast('Загрузка буксует — перепрашиваю данные у хоста…', 'info');
     }
   }, 4000);
@@ -515,6 +521,8 @@ export function openRoom(code: string, isHost: boolean, initial: { session: Game
           // или при создании задания на лету (setCellTask). Это резко снижает трафик.
           // v0.210: syncStall — у гостя застряла полоска загрузки (куски выпадают на узком
           // пути), гость просит переприслать: шлём карту и библиотеку заново
+          if (act.t === 'hello') bbLog('net', 'helloGuest', { id: act.id }); // v0.211
+          if (act.t === 'syncStall') bbLog('net', 'syncStallServe', {}); // v0.211: гость перепросил данные
           if (act.t === 'hello' || act.t === 'setCellTask' || act.t === 'syncStall') sendBig(room, 'map', h.sessionMap);
           // при подключении игрока хост заранее раздаёт ромы и сохранения карты,
           // чтобы в игре задания открывались у всех мгновенно
@@ -542,6 +550,7 @@ export function openRoom(code: string, isHost: boolean, initial: { session: Game
       /* Гость получил библиотеку ромов/сохранений от хоста — кладёт её в свою базу. */
       case 'library': {
         const lib = m.p as { roms: RomDef[]; saves: SaveDef[]; blobs: Record<string, string> };
+        bbLog('net', 'libraryGot', { roms: lib.roms?.length, saves: lib.saves?.length }); // v0.211
         void (async () => {
           for (const r of lib.roms) {
             await idbPut('roms', r.id, r);
@@ -643,6 +652,7 @@ export function openRoom(code: string, isHost: boolean, initial: { session: Game
   };
 
   const hubBase = useApp.getState().options.relayHub?.trim();
+  bbLog('net', 'roomCreate', { transport: hubBase ? 'hub' : 'peer', code, host: isHost }); // v0.211
   room = hubBase
     ? createHubRoom(hubBase, code, isHost, app.selfId, onMsg, (info) => useApp.getState().setNetInfo(info))
     : createRoom(code, isHost, app.selfId, onMsg, (info) => useApp.getState().setNetInfo(info), useApp.getState().options.relay, useApp.getState().options.turn);

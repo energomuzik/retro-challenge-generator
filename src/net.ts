@@ -1,4 +1,5 @@
 import Peer, { type DataConnection } from 'peerjs';
+import { bbLog } from './blackbox'; // v0.211 чёрный ящик
 import type { NetMsg } from './types';
 import { APP_VERSION } from './types';
 
@@ -128,7 +129,9 @@ export function createRoom(
   //  — peer подключён к серверу И нет свежих ошибок, ИЛИ
   //  — есть живые peer-соединения (тогда «online» даже при временных сбоях сервера).
   const markSignal = (s: NetInfo['signal'], err?: string) => {
+    const prev = signal;
     signal = s;
+    bbLog('net', 'signal', { s, ...(err !== undefined ? { err } : {}), ...(prev !== s ? { prev } : {}) }); // v0.211
     if (err !== undefined) {
       errorType = err;
       lastError = errText[err] ?? err;
@@ -193,6 +196,7 @@ export function createRoom(
     if (closed || retryTimer !== null) return;
     retryTimer = window.setTimeout(() => {
       retryTimer = null;
+      bbLog('net', 'retry', { delay, attempts }); // v0.211 чёрный ящик
       setup();
     }, delay);
   };
@@ -254,6 +258,7 @@ export function createRoom(
           let connOpened = false;
           const chanWatch = window.setTimeout(() => {
             if (connOpened || closed) return;
+            bbLog('net', 'channelTimeout', { sec: 12 }); // v0.211: канал так и не открылся за 12 с
             try { conn.close(); } catch { /* noop */ }
             scheduleRetry(1500);
           }, 12000);
@@ -262,6 +267,7 @@ export function createRoom(
             if (pc) {
               pc.addEventListener?.('iceconnectionstatechange', () => {
                 if (pc.iceConnectionState === 'failed' && !connOpened && !closed) {
+                  bbLog('net', 'iceFailed', {}); // v0.211 чёрный ящик
                   window.clearTimeout(chanWatch);
                   try { conn.close(); } catch { /* noop */ }
                   scheduleRetry(1000);

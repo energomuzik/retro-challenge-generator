@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { bbLog, bbSessionRoll, bbSetModes } from './blackbox'; // v0.211 чёрный ящик
 import type { AnimDef, BossAnimDef, CustomChallenge, GameMap, GameOptions, GameSession, NpcAnimDef, RomDef, SaveDef, SessionSnapshot, SoundDef, TileDef, TileGroup, TileImg, TokenDef } from './types';
 import type { NetInfo, Room } from './net';
 import { idbAll, idbGet, idbPut } from './db';
@@ -79,7 +80,7 @@ const mkSelfId = () => `p-${Date.now().toString(36)}${Math.random().toString(36)
 
 export const useApp = create<AppState>()((set, get) => ({
   screen: 'menu',
-  setScreen: (s) => set({ screen: s }),
+  setScreen: (s) => { bbLog('ui', 'screen', s); set({ screen: s }); },
 
   options: {
     name: 'ИГРОК',
@@ -100,6 +101,8 @@ export const useApp = create<AppState>()((set, get) => ({
     relay: '',
     relayHub: '',
     turn: '',
+    bbHourly: true, // v0.211 чёрный ящик: новый файл каждый час записи
+    bbSession: true, // v0.211 чёрный ящик: файл по сессии при выходе на «домик»
     delMode: 'confirm', // защита от случайного удаления: с окошком по умолчанию
     hideRoomCode: false, // код комнаты виден (переключается глазиком в лобби/игре, выбор запоминается)
     scanlines: true, // v0.56: полосатый фильтр (сканлайны) включён по умолчанию — как всегда выглядел сайт
@@ -214,6 +217,7 @@ export const useApp = create<AppState>()((set, get) => ({
 
   toasts: [],
   toast: (text, kind = 'info') => {
+    bbLog('ui', 'toast', { t: text, k: kind }); // v0.211 чёрный ящик: все плашки — события
     const id = Date.now() + Math.random();
     set((st) => ({ toasts: [...st.toasts.slice(-3), { id, text, kind }] }));
     setTimeout(() => set((st) => ({ toasts: st.toasts.filter((t) => t.id !== id) })), 4200);
@@ -245,6 +249,8 @@ export const useApp = create<AppState>()((set, get) => ({
   setSession: (s) => set({ session: s }),
   setNetInfo: (n) => set({ netInfo: n }),
   leaveRoom: () => {
+    bbLog('net', 'leaveRoom', { code: get().room?.code }); // v0.211 чёрный ящик
+    bbSessionRoll(); // v0.211: выход из партии — файл по сессии (если включён режим)
     const r = get().room;
     if (r) r.close();
     stopDoor(); // v0.109 БОГАЧ: дверь донатов закрывается вместе с партией
@@ -312,3 +318,6 @@ export function useBlobImage(id?: string): string | null {
   }, [id]);
   return url;
 }
+
+/* v0.211 чёрный ящик: режимы ролловеров — из сохранённых опций (модульные дефолты могут разойтись после перезагрузки) */
+try { const bbSt = useApp.getState(); bbSetModes({ hourly: bbSt.options.bbHourly, session: bbSt.options.bbSession }); } catch { /* noop */ }

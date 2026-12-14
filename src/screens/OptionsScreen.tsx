@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useApp } from '../store';
 import { Field, GhostBtn, Ic, Modal, Panel, PxBtn, Toggle } from '../ui';
 import type { SpoilerMode } from '../types';
@@ -7,6 +7,7 @@ import { idbAllKeys, idbClear, idbDelMany, idbDelRange, idbEach, exportLibrary, 
 import { STORES } from '../db';
 import { sfx } from '../sound';
 import { downloadHostBat } from '../host/hostPackage';
+import { bbDownload, bbInfo, bbList, bbSetModes, bbStart, bbStop, bbWipe, type BbFileMeta } from '../blackbox'; // v0.211 чёрный ящик
 import { MUSIC_AUTHOR_URL, MUSIC_AUTHOR_YT, MUSIC_TITLES, probePlaylist, useMusic } from '../music';
 import { CORES_YANDEX_URL } from '../yandexCores'; // v0.160: резерв ядер с Яндекс Диска автора
 import KeyBinder from '../KeyBinder'; // v0.171: настройка управления ВСЕХ платформ прямо в Опциях
@@ -785,6 +786,14 @@ export default function OptionsScreen() {
             </div>
           </Panel>
 
+          {/* v0.211 ЧЁРНЫЙ ЯЩИК: локальный бортовой лог меню+игры для диагностики
+             «у одного сохранение грузится, у другого нет» — всё в браузере, на сайт не уходит */}
+          <Panel title="Чёрный ящик" icon={Ic.save(16)} accent="var(--color-magma)" className="slide-up md:col-span-2">
+            <div className="p-4">
+              <BlackBoxPanel />
+            </div>
+          </Panel>
+
           <Panel title="Данные" icon={Ic.save(16)} accent="var(--color-teal)" className="slide-up md:col-span-2">
             <div className="p-4 space-y-4">
               <p className="text-[13px] text-dim max-w-2xl leading-relaxed">
@@ -868,6 +877,140 @@ export default function OptionsScreen() {
           </div>
         </Modal>
       )}
+    </div>
+  );
+}
+
+/* ---------- v0.211 ЧЁРНЫЙ ЯЩИК: панель записи/файлов (всё локально, IndexedDB) ---------- */
+
+const BB_REASON: Record<string, string> = { manual: 'вручную', hour: 'час', session: 'сессия', exit: 'выход из вкладки' };
+
+function BlackBoxPanel() {
+  const { options, setOptions, toast } = useApp();
+  const [info, setInfo] = useState(bbInfo());
+  const [files, setFiles] = useState<BbFileMeta[]>([]);
+  const filesRef = useRef<BbFileMeta[]>([]);
+
+  const refresh = () => { void bbList().then((f) => { filesRef.current = f; setFiles(f); }); };
+
+  useEffect(() => {
+    const tick = setInterval(() => setInfo(bbInfo()), 1000);
+    refresh();
+    return () => clearInterval(tick);
+  }, []);
+
+  const onStart = () => {
+    bbStart();
+    setInfo(bbInfo());
+    toast('Чёрный ящик включён — пишу меню, сеть и игру', 'ok');
+    sfx.success();
+  };
+
+  const onStop = () => {
+    void bbStop('manual').then(() => {
+      setInfo(bbInfo());
+      refresh();
+      toast('Запись завершена — файл в таблице ниже', 'ok');
+    });
+  };
+
+  const onDownload = (id: string) => {
+    void bbDownload(id).then((name) => {
+      if (name) toast(`Скачан файл ${name}`, 'ok');
+      else toast('Файл не найден', 'err');
+    });
+  };
+
+  const onWipe = () => {
+    if (!filesRef.current.length) { toast('Стирать нечего — записей нет', 'info'); return; }
+    const ok = window.confirm(`Стереть ВСЕ записи чёрного ящика (${filesRef.current.length} шт.)?\nФайлы будут удалены с этого компьютера безвозвратно.`);
+    if (!ok) return;
+    void bbWipe().then((n) => {
+      refresh();
+      toast(`Стерто записей: ${n}`, 'ok');
+    });
+  };
+
+  const mins = info.recording ? Math.max(0, Math.round((Date.now() - info.startedAt) / 60000)) : 0;
+  const kb = (chars: number) => (chars >= 1024 ? `${(chars / 1024).toFixed(1)} КБ` : `${chars} Б`);
+
+  return (
+    <div className="space-y-4">
+      <p className="text-[13px] text-dim leading-relaxed">
+        Бортовой самописец для поиска причин: «у одного сохранение грузится, у другого нет», «игра загрузилась
+        сначала» и подобных. Пока запись включена, в лог пишется всё подряд — меню, лобби, подключение, передача
+        карты, загрузка рома и сохранения задания, краши эмулятора. Файлы хранятся{' '}
+        <span className="text-paper">локально в этом браузере</span>, на сайт ничего не отправляется.
+        Скачанный файл (.jsonl — открывается Блокнотом) пришлите автору вместе с описанием проблемы.
+      </p>
+
+      <div className="flex items-center gap-3 flex-wrap">
+        {!info.recording ? (
+          <PxBtn color="magma" onClick={onStart}>● Начать запись</PxBtn>
+        ) : (
+          <PxBtn color="teal" onClick={onStop}>■ Завершить запись (записать файл)</PxBtn>
+        )}
+        <span className={`tick-label ${info.recording ? 'text-coral' : 'text-faint'}`}>
+          {info.recording
+            ? `● ЗАПИСЬ ИДЁТ · ${mins} мин · ${info.lines} событий · ${kb(info.chars)}`
+            : 'запись не ведётся'}
+        </span>
+      </div>
+
+      <div className="space-y-2">
+        <Toggle
+          checked={options.bbHourly}
+          onChange={(v) => { setOptions({ bbHourly: v }); bbSetModes({ hourly: v }); }}
+          label="Файл каждый час записи"
+          hint="Каждый час записанный буфер превращается в отдельный файл «…-hour.jsonl» (запись продолжается) — удобно качать по частям, если сессия длинная."
+        />
+        <Toggle
+          checked={options.bbSession}
+          onChange={(v) => { setOptions({ bbSession: v }); bbSetModes({ session: v }); }}
+          label="Файл по сессии игры (выход на «домик»)"
+          hint="При выходе из партии на «домик» буфер записывается в файл «…-session.jsonl» и запись продолжается — в файле ровно одна игровая сессия."
+        />
+      </div>
+
+      <div className="overflow-x-auto">
+        <table className="w-full text-[12px] border-2 border-edge">
+          <thead>
+            <tr className="bg-[rgba(0,0,0,0.35)]">
+              <th className="text-left px-2 py-1.5 font-display uppercase text-faint">Файл</th>
+              <th className="text-left px-2 py-1.5 font-display uppercase text-faint">Записан</th>
+              <th className="text-left px-2 py-1.5 font-display uppercase text-faint">Причина</th>
+              <th className="text-right px-2 py-1.5 font-display uppercase text-faint">Событий</th>
+              <th className="text-right px-2 py-1.5 font-display uppercase text-faint">Размер</th>
+              <th className="px-2 py-1.5"></th>
+            </tr>
+          </thead>
+          <tbody>
+            {files.length === 0 ? (
+              <tr>
+                <td colSpan={6} className="px-2 py-3 text-dim text-center">записей ещё нет — включите запись и повторите проблему</td>
+              </tr>
+            ) : files.map((f) => (
+              <tr key={f.id} className="border-t-2 border-edge">
+                <td className="px-2 py-1.5 font-pixel text-[10px] text-paper">{f.name}</td>
+                <td className="px-2 py-1.5 text-dim">{new Date(f.startedAt).toLocaleString('ru-RU')}</td>
+                <td className="px-2 py-1.5 text-dim">{BB_REASON[f.reason] ?? f.reason}</td>
+                <td className="px-2 py-1.5 text-right text-dim">{f.lineCount}</td>
+                <td className="px-2 py-1.5 text-right text-dim">{kb(f.chars)}</td>
+                <td className="px-2 py-1.5 text-right">
+                  <GhostBtn small onClick={() => onDownload(f.id)} title="Скачать файл на компьютер">↓</GhostBtn>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <div className="flex items-center gap-3 flex-wrap">
+        <PxBtn small color="coral" onClick={onWipe} title="Удалить все записанные файлы с этого компьютера">
+          {Ic.trash(13)} Стереть все записи
+        </PxBtn>
+        <span className="tick-label text-faint">хранится последние 20 файлов — старые вытесняются сами</span>
+      </div>
     </div>
   );
 }

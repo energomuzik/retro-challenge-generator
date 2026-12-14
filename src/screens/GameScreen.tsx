@@ -9,6 +9,7 @@ import { cardArt, cartridgeArt } from '../assets';
 import { cartImgSrcOf } from '../cartridge'; // v0.144: обложка/фото картриджа задания
 import { frendyConsoleImgOfRegion, frendyConsoleImg } from '../consoleAssets'; // v0.144/145: фото приставок (Dendy/Famicom/NES)
 import SegaBox, { emuBootStamp, nesCoreForRom, type SegaApi } from '../SegaBox';
+import { bbLog } from '../blackbox'; // v0.211 чёрный ящик
 import { ensureTaskRom, yaCachedName } from '../yandexRoms';
 import { bgHit, isFloatT, oamHit, opOk, readAt } from '../memcode';
 import KeyBinder from '../KeyBinder';
@@ -166,7 +167,7 @@ const taskSaveFetch = async (
     const st = useApp.getState();
     const hit = st.saveCache[saveId] ?? full?.state ?? null;
     if (hit || cancelled()) return hit;
-    if (i === 0 && askHost) st.room?.send('needRom', { romId, saveId });
+    if (i === 0 && askHost) { st.room?.send('needRom', { romId, saveId }); bbLog('task', 'needRomAsk', { romId, saveId }); } // v0.211
     await new Promise((r) => setTimeout(r, 1500));
   }
   const st = useApp.getState();
@@ -548,6 +549,7 @@ export default function GameScreen() {
         if (!isHost) {
           // рома нет — запрашиваем у хоста; эффект перезапустится по romReadyTick
           room?.send('needRom', { romId: task.romId, saveId: task.saveId });
+          bbLog('task', 'needRomAsk', { romId: task.romId, saveId: task.saveId }); // v0.211
         } else {
           useApp.getState().toast('Ром не найден в библиотеке — загрузите его в эмуляторе', 'err');
         }
@@ -602,7 +604,7 @@ export default function GameScreen() {
         if (buf) { const fn = yaCachedName(lk); useApp.getState().toast(fn ? `Ром задания скачан с «${fn}» и добавлен в библиотеку` : 'Ром задания скачан с Яндекс Диска и добавлен в библиотеку', 'ok'); }
       }
       if (!buf) {
-        if (!isHost) room?.send('needRom', { romId: myRubgTask.romId, saveId: myRubgTask.saveId });
+        if (!isHost) { room?.send('needRom', { romId: myRubgTask.romId, saveId: myRubgTask.saveId }); bbLog('task', 'needRomAsk', { romId: myRubgTask.romId, saveId: myRubgTask.saveId }); } // v0.211
         return;
       }
       /* v0.166/v0.190: состояние сохранения — догоняем до старта ядра (см. taskSaveFetch) */
@@ -631,7 +633,7 @@ export default function GameScreen() {
       if (!buf) buf = (await getRomData(myQTask.romId)) ?? null;
       if (!on) return;
       if (!buf) {
-        if (!isHost) room?.send('needRom', { romId: myQTask.romId, saveId: myQTask.saveId });
+        if (!isHost) { room?.send('needRom', { romId: myQTask.romId, saveId: myQTask.saveId }); bbLog('task', 'needRomAsk', { romId: myQTask.romId, saveId: myQTask.saveId }); } // v0.211
         return;
       }
       /* v0.166/v0.190: состояние сохранения — догоняем до старта ядра (см. taskSaveFetch) */
