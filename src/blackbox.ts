@@ -1,15 +1,24 @@
-/* v0.211 ЧЁРНЫЙ ЯЩИК — локальный бортовой самописец (заказчик: «давай не гадать и сделать
-   чёрный ящик: ведёт лог, что произошло — и в игре, и в меню; кнопка записи, кнопка
-   завершить запись, файл каждый час, файл по сессии при выходе на домик, таблица файлов
-   со скачиванием на комп, стереть всё с предупреждением; всё локально, не сайт»).
+/* v0.212 ЧЁРНЫЙ ЯЩИК v2 — локальный бортовой самописец (заказчик после v0.211:
+   «записывает мало информации — нельзя понять кто первее запустился и как запускался
+   эмулятор; надо полную запись НЕ делить на фрагменты: нажал запись — одна непрерывная
+   запись, ПЛЮС дополнительно отдельные файлы когда создаётся игра; при нажатии на стоп
+   останавливать запись; только если файл превышает ограничения или проходит час —
+   делить его и создавать новый; чтобы в общей записи были записи о сессиях в играх»).
 
-   КАК РАБОТАЕТ:
-   • bbLog(cat, ev, d) — точки приложения (меню, лобби, сеть, загрузка заданий, эмулятор)
-     пишут компактные JSON-строки в буфер ТОЛЬКО пока запись включена.
-   • «Завершить запись» (или часовой ролловер, или выход из партии на домик) — буфер
-     превращается в ФАЙЛ и хранится в IndexedDB (хранилище 'bbfiles', локально на компе).
-   • Таблица в Опциях → «Чёрный ящик»: скачать файл (.jsonl — открывается блокнотом),
-     стереть всё с подтверждением. На сайт ничего не уходит — всё живёт в браузере. */
+   КАК РАБОТАЕТ v2:
+   • МАСТЕР-ФАЙЛ: с «● Начать запись» и до «■ Завершить» буфер НЕ дёргается — одна
+     непрерывная запись со всеми сессиями. Делится ТОЛЬКО если: прошёл час (режим
+     «Файл каждый час»), буфер дошёл до лимита (20 тыс. строк / 8 МБ) или запись
+     остановлена. Части называются …-p1, -p2, … — в общей картине ничего не теряется.
+   • СЕССИИ: при создании/входе в комнату — метка «сессия началась», при выходе —
+     «сессия закончилась» (в мастере всегда), и ДОПОЛНИТЕЛЬНО (режим «Файл по сессии
+     игры») отдельный файл …-session-КОД.jsonl ровно с событиями этой сессии.
+   • ТЕЛЕМЕТРИЯ для «кто первее запустился»: при старте записи — профиль устройства
+     (телефон/ПК, ядра CPU, память, экран, тип сети) и снапшот опций; клики по кнопкам
+     интерфейса; полный таймлайн эмулятора (старт загрузки, применение сохранения,
+     фактические переходы паузы). Время каждого события — абсолютные мс (epoch),
+     поэтому два файла (твой + друга) сравниваются по таймлайну напрямую.
+   • Всё локально: IndexedDB (хранилище 'bbfiles'), на сайт ничего не уходит. */
 
 import { idbAll, idbDel, idbGet, idbPut } from './db';
 import { APP_VERSION } from './types';
@@ -19,7 +28,7 @@ export interface BbFileMeta {
   name: string;
   startedAt: number;
   endedAt: number;
-  reason: string; // manual | hour | session | exit
+  reason: string; // manual | hour | limit | exit | session
   lineCount: number;
   chars: number;
 }
@@ -28,18 +37,22 @@ interface BbFileRec extends BbFileMeta {
   lines: string[];
 }
 
-const MAX_FILES = 20; // храним последние 20 файлов, старые вытесняются
-const MAX_LINES = 20000; // предохранитель: один файл не больше 20 тыс. строк
+const MAX_FILES = 30; // последние 30 файлов (мастер-части + сессии), старые вытесняются
+const MAX_LINES = 20000; // предохранитель: часть не больше 20 тыс. строк
+const MAX_CHARS = 8 * 1024 * 1024; // …и не больше 8 МБ
+const SESSION_LINES = 8000; // предохранитель срезанной сессии
 const HOUR_MS = 60 * 60 * 1000;
 
 let recording = false;
 let startedAt = 0;
+let part = 0; // номер мастер-части (1, 2, …)
 let lines: string[] = [];
 let chars = 0;
-let cut = false; // достигнут предел строк — дальнейшие события в этот файл не пишутся
+let cut = false; // достигнут предел — события не пишутся до ролловера
 let hourTimer: number | null = null;
 let modes = { hourly: true, session: true };
 let rolling = false; // защита от двойного ролловера
+let session: { code: string; sinceTs: number; lines: string[] } | null = null;
 
 const fmt = (ts: number) => {
   const d = new Date(ts);
@@ -59,7 +72,7 @@ function startHourTimer() {
   if (!modes.hourly) return;
   hourTimer = window.setInterval(() => {
     if (!recording || !modes.hourly) return;
-    void bbFinalize('hour', true); // часовой файл — запись продолжается
+    void rotateMaster('hour', true); // час прошёл — часть закрывается, запись продолжается
   }, HOUR_MS);
 }
 
@@ -68,7 +81,7 @@ function startHourTimer() {
 export function bbSetModes(m: { hourly?: boolean; session?: boolean }) {
   if (m.hourly !== undefined) modes.hourly = m.hourly;
   if (m.session !== undefined) modes.session = m.session;
-  if (recording) startHourTimer(); // пересобрать таймер под новый режим
+  if (recording) startHourTimer();
 }
 
 export function bbIsRecording() {
@@ -76,46 +89,49 @@ export function bbIsRecording() {
 }
 
 export function bbInfo() {
-  return { recording, startedAt, lines: lines.length, chars };
+  return { recording, startedAt, lines: lines.length, chars, part, session: session?.code ?? null };
 }
 
 export function bbGetModes() {
   return { ...modes };
 }
 
-/** Начать запись. Заголовочная строка — версия, браузер, дата. */
-export function bbStart() {
+/** Начать непрерывную запись. extra — профиль устройства и снапшот опций от вызывающего. */
+export function bbStart(extra?: Record<string, unknown>) {
   if (recording) return;
   recording = true;
   startedAt = Date.now();
+  part = 1;
   lines = [];
   chars = 0;
   cut = false;
+  session = null;
   bbLog('rec', 'start', {
     ver: `0.${APP_VERSION}.0`,
     ua: navigator.userAgent,
-    lang: navigator.language,
-    screen: `${window.screen.width}x${window.screen.height}`,
+    platform: navigator.platform,
+    cores: navigator.hardwareConcurrency,
     mem: (navigator as unknown as { deviceMemory?: number }).deviceMemory,
+    screen: `${window.screen.width}x${window.screen.height}`,
+    dpr: window.devicePixelRatio,
+    lang: navigator.language,
+    conn: (navigator as unknown as { connection?: { effectiveType?: string } }).connection?.effectiveType,
+    mobile: /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent),
+    ...(extra ?? {}),
   });
   startHourTimer();
 }
 
-/** Завершить запись и записать файл. При hourly/session ролловере запись продолжается. */
-export async function bbStop(reason: 'manual' | 'hour' | 'session' | 'exit' = 'manual') {
-  await bbFinalize(reason, false);
-}
-
-/** Ролловер: записать файл и продолжить запись (час / выход из партии). */
-async function bbFinalize(reason: 'manual' | 'hour' | 'session' | 'exit', keepGoing: boolean) {
+/** Закрыть текущую мастер-часть файлом и начать новую (час / лимит / стоп). */
+async function rotateMaster(reason: 'manual' | 'hour' | 'limit' | 'exit', keepGoing: boolean) {
   if (!recording || rolling) return;
   rolling = true;
   try {
     const endedAt = Date.now();
-    bbLog('rec', 'stop', { reason, sec: Math.round((endedAt - startedAt) / 1000) });
+    bbLog('rec', 'stop', { reason, part, sec: Math.round((endedAt - startedAt) / 1000) });
     const rec: BbFileRec = {
       id: `bb-${endedAt.toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-      name: `blackbox-${fmt(startedAt)}-${reason}.jsonl`,
+      name: `blackbox-${fmt(startedAt)}-p${part}-${reason}.jsonl`,
       startedAt,
       endedAt,
       reason,
@@ -126,32 +142,68 @@ async function bbFinalize(reason: 'manual' | 'hour' | 'session' | 'exit', keepGo
     try {
       await idbPut('bbfiles', rec.id, rec);
       await trimFiles();
-    } catch {
-      /* переполненный диск — файл не записался, но буфер всё равно чистим */
-    }
-    if (keepGoing && recording) {
+    } catch { /* переполненный диск — буфер всё равно чистим */ }
+    if (keepGoing) {
+      part += 1;
       startedAt = Date.now();
       lines = [];
       chars = 0;
       cut = false;
-      bbLog('rec', 'resume', { prevReason: reason });
+      bbLog('rec', 'resume', { prev: reason, part });
     } else {
       recording = false;
       stopHourTimer();
+      if (session) {
+        bbLog('game', 'sessionEnd', { code: session.code, note: 'запись остановлена внутри сессии' });
+        session = null;
+      }
     }
   } finally {
     rolling = false;
   }
 }
 
-/** Выход из партии («домик»): файл по сессии, если включён режим и запись идёт. */
-export function bbSessionRoll() {
-  if (recording && modes.session) void bbFinalize('session', true);
+/** Завершить запись и записать файл. */
+export async function bbStop(reason: 'manual' | 'exit' = 'manual') {
+  await rotateMaster(reason, false);
 }
 
-/** Закрытие вкладки без «домика» — пытаемся спасти буфер (fire-and-forget). */
+/** Закрытие вкладки без «стопа» — спасаем буфер (fire-and-forget). */
 export function bbPageHide() {
-  if (recording && lines.length > 4) void bbFinalize('exit', false);
+  if (recording && lines.length > 4) void rotateMaster('exit', false);
+}
+
+/* ---------- сессии игры ---------- */
+
+/** Создана/вошли комнату: метка в мастере + старт срезанной сессии. */
+export function bbSessionBegin(code: string, host?: boolean) {
+  if (!recording) return;
+  if (session) bbLog('game', 'sessionEnd', { code: session.code, note: 'новая комната без выхода' });
+  session = { code, sinceTs: Date.now(), lines: [] };
+  bbLog('game', 'sessionBegin', { code, ...(host !== undefined ? { host } : {}) });
+}
+
+/** Выход из комнаты («домик»): метка в мастере + доп. файл сессии (если режим включён). */
+export async function bbSessionEnd() {
+  if (!recording || !session) return;
+  const s = session;
+  session = null;
+  bbLog('game', 'sessionEnd', { code: s.code, sec: Math.round((Date.now() - s.sinceTs) / 1000) });
+  if (!modes.session || !s.lines.length) return;
+  try {
+    const endedAt = Date.now();
+    await idbPut('bbfiles', `bb-${endedAt.toString(36)}-${Math.random().toString(36).slice(2, 6)}`, {
+      id: `bb-${endedAt.toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      name: `blackbox-${fmt(s.sinceTs)}-session-${s.code || '????'}.jsonl`,
+      startedAt: s.sinceTs,
+      endedAt,
+      reason: 'session',
+      lineCount: s.lines.length,
+      chars: s.lines.reduce((a, l) => a + l.length + 1, 0),
+      lines: s.lines,
+    } satisfies BbFileRec);
+    await trimFiles();
+  } catch { /* не критично */ }
 }
 
 async function trimFiles() {
@@ -173,9 +225,11 @@ export function bbLog(cat: string, ev: string, d?: unknown) {
     const line = JSON.stringify({ ts: Date.now(), cat, ev, ...(d !== undefined ? { d } : {}) });
     lines.push(line);
     chars += line.length + 1;
-    if (lines.length >= MAX_LINES) {
+    if (session && session.lines.length < SESSION_LINES) session.lines.push(line);
+    if (lines.length >= MAX_LINES || chars >= MAX_CHARS) {
       cut = true;
-      lines.push(JSON.stringify({ ts: Date.now(), cat: 'rec', ev: 'cut', d: { max: MAX_LINES } }));
+      lines.push(JSON.stringify({ ts: Date.now(), cat: 'rec', ev: 'cut', d: { lines: MAX_LINES, mb: 8 } }));
+      void rotateMaster('limit', true); // часть выросла — делим, запись продолжается
     }
   } catch { /* логирование не должно ломать игру */ }
 }
@@ -212,8 +266,6 @@ export async function bbDownload(id: string): Promise<string | null> {
   }
 }
 
-if (typeof window !== 'undefined') window.addEventListener('pagehide', () => bbPageHide());
-
 export async function bbWipe(): Promise<number> {
   try {
     const all = await idbAll<BbFileRec>('bbfiles');
@@ -223,3 +275,5 @@ export async function bbWipe(): Promise<number> {
     return 0;
   }
 }
+
+if (typeof window !== 'undefined') window.addEventListener('pagehide', () => bbPageHide());

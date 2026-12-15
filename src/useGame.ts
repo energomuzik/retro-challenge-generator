@@ -1,5 +1,6 @@
 import { useApp, getRomData } from './store';
-import { bbLog } from './blackbox'; // v0.211 чёрный ящик
+import { bbLog, bbSessionBegin } from './blackbox'; // v0.211 чёрный ящик
+import { resolveTurnIce } from './turnDoc'; // v0.212 TURN-документ организатора
 import { createRoom, type Room } from './net';
 import { createHubRoom } from './hub';
 import { applyAction, type Action } from './engine';
@@ -653,9 +654,10 @@ export function openRoom(code: string, isHost: boolean, initial: { session: Game
 
   const hubBase = useApp.getState().options.relayHub?.trim();
   bbLog('net', 'roomCreate', { transport: hubBase ? 'hub' : 'peer', code, host: isHost }); // v0.211
+  bbSessionBegin(code, isHost); // v0.212: метка сессии в чёрном ящике (мастер + доп. файл при выходе)
   room = hubBase
     ? createHubRoom(hubBase, code, isHost, app.selfId, onMsg, (info) => useApp.getState().setNetInfo(info))
-    : createRoom(code, isHost, app.selfId, onMsg, (info) => useApp.getState().setNetInfo(info), useApp.getState().options.relay, useApp.getState().options.turn);
+    : createRoom(code, isHost, app.selfId, onMsg, (info) => useApp.getState().setNetInfo(info), useApp.getState().options.relay, useApp.getState().turnResolved || useApp.getState().options.turn);
 
   app.boot(room, isHost, initial.session, initial.map);
   /* v0.109 БОГАЧ: у хоста партии открывается «дверь донатов» — локальный
@@ -673,4 +675,20 @@ export function openRoom(code: string, isHost: boolean, initial: { session: Game
   /* v0.164: хост начинает сверку партии (гости сверяются по подписи сами) */
   if (isHost) sigBeatStart(room);
   return room;
+}
+
+/* v0.212 TURN-документ организатора: перед открытием комнаты резолвим TURN
+   (документ организатора → своё поле в Опциях → без TURN; каждый сервер
+   проверяется боевой пробой — нерабочий не применяется). Кэш проб делает
+   повторные входы почти мгновенными. Игрок по дефолту вводит ТОЛЬКО код. */
+export async function turnReady(): Promise<void> {
+  try {
+    useApp.setState({ turnResolved: await resolveTurnIce(useApp.getState().options) });
+  } catch {
+    useApp.setState({ turnResolved: '' });
+  }
+}
+
+export function withTurnReady(fn: () => void): void {
+  void turnReady().then(fn);
 }

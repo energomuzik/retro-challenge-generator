@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { bbLog, bbSessionRoll, bbSetModes } from './blackbox'; // v0.211 чёрный ящик
+import { bbLog, bbSessionEnd, bbSetModes } from './blackbox'; // v0.211 чёрный ящик
 import type { AnimDef, BossAnimDef, CustomChallenge, GameMap, GameOptions, GameSession, NpcAnimDef, RomDef, SaveDef, SessionSnapshot, SoundDef, TileDef, TileGroup, TileImg, TokenDef } from './types';
 import type { NetInfo, Room } from './net';
 import { idbAll, idbGet, idbPut } from './db';
@@ -51,6 +51,7 @@ interface AppState {
 
   room: Room | null;
   netInfo: NetInfo;
+  turnResolved: string; // v0.212: рабочий TURN на эту комнату (документ организатора → своё поле; резолвится перед openRoom)
   selfId: string;
   session: GameSession | null;
   sessionMap: GameMap | null;
@@ -101,6 +102,7 @@ export const useApp = create<AppState>()((set, get) => ({
     relay: '',
     relayHub: '',
     turn: '',
+    turnDoc: '', // v0.212 TURN-документ организатора (Яндекс.Диск/URL); пусто = только константа TURN_DOC_URL_DEFAULT
     bbHourly: true, // v0.211 чёрный ящик: новый файл каждый час записи
     bbSession: true, // v0.211 чёрный ящик: файл по сессии при выходе на «домик»
     delMode: 'confirm', // защита от случайного удаления: с окошком по умолчанию
@@ -233,6 +235,7 @@ export const useApp = create<AppState>()((set, get) => ({
   }),
 
   room: null,
+  turnResolved: '', // v0.212: рабочий TURN на эту комнату (заполняется перед openRoom)
   netInfo: { online: false, local: true, links: 0, signal: 'connecting', attempts: 0 },
   selfId: mkSelfId(),
   session: null,
@@ -250,7 +253,7 @@ export const useApp = create<AppState>()((set, get) => ({
   setNetInfo: (n) => set({ netInfo: n }),
   leaveRoom: () => {
     bbLog('net', 'leaveRoom', { code: get().room?.code }); // v0.211 чёрный ящик
-    bbSessionRoll(); // v0.211: выход из партии — файл по сессии (если включён режим)
+    void bbSessionEnd(); // v0.212: конец сессии — метка в мастере + доп. файл (если включён режим)
     const r = get().room;
     if (r) r.close();
     stopDoor(); // v0.109 БОГАЧ: дверь донатов закрывается вместе с партией

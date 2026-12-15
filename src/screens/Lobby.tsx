@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../store';
 import { Field, GhostBtn, Ic, Panel, PxBtn } from '../ui';
-import { openRoom, dispatch } from '../useGame';
+import { openRoom, dispatch, turnReady, withTurnReady } from '../useGame';
 import { genRoomCode } from '../net';
 import { newSession, fmtClock } from '../engine';
 import { exportGame, importGame, idbAll, idbDel, idbEach, idbGet, idbPut, uid } from '../db';
@@ -316,6 +316,7 @@ export function CreateScreen() {
       const map = (await freshMapWithTokens(selMap.id)) ?? selMap; // карта + свежие снимки фишек
       const code = genRoomCode();
       const session = newSession(code, map.id, st.selfId, st.options.name);
+      await turnReady(); // v0.212 TURN-документ организатора
       openRoom(code, true, { session, map });
       rememberLastRoom(code); // v0.114: последняя комната — вернуться после F5
       /* v0.100: своя мини-иконка — в карту иконок и всем подключённым */
@@ -580,9 +581,11 @@ export function JoinScreen() {
     if (c.length !== 4) { toast('Введите код из 4 символов', 'err'); return; }
     rememberLastRoom(c);
     const st = useApp.getState();
-    const room = openRoom(c, false, { session: null, map: null });
-    room.send('action', { t: 'hello', id: st.selfId, name: options.name });
-    room.send('action', { t: 'picon', id: st.selfId, icon: options.pIcon }); // v0.100: мини-иконка — вне состояния партии
+    withTurnReady(() => { // v0.212: TURN-документ организатора перед подключением
+      const room = openRoom(c, false, { session: null, map: null });
+      room.send('action', { t: 'hello', id: st.selfId, name: options.name });
+      room.send('action', { t: 'picon', id: st.selfId, icon: options.pIcon }); // v0.100: мини-иконка — вне состояния партии
+    });
     sfx.coin();
     toast(`Стучимся в комнату ${hideCode ? '••••' : c}…`, 'info');
   };
@@ -680,6 +683,7 @@ export async function reopenSnapshot(s: SessionSnapshot, instant: boolean): Prom
   /* ВАЖНО: openRoom внутри вызывает leaveRoom(), который очищает resumeSnap и
      resumeClaims. Поэтому устанавливаем их ПОСЛЕ открытия комнаты, иначе снапшот
      сотрётся и партия запустится заново. */
+  await turnReady(); // v0.212 TURN-документ организатора
   openRoom(code, true, { session, map });
   rememberLastRoom(code);
   const st2 = useApp.getState();
@@ -1118,17 +1122,19 @@ export function LobbyScreen() {
     const isHost = st.room?.isHost ?? true;
     const code = st.session?.code;
     if (!code) return;
-    const newRoom = openRoom(code, isHost, {
-      session: isHost ? st.session : null,
-      map: isHost ? st.sessionMap : null,
+    withTurnReady(() => { // v0.212: TURN-документ организатора
+      const newRoom = openRoom(code, isHost, {
+        session: isHost ? st.session : null,
+        map: isHost ? st.sessionMap : null,
+      });
+      if (!isHost) {
+        newRoom.send('action', { t: 'hello', id: st.selfId, name: st.options.name });
+        newRoom.send('action', { t: 'picon', id: st.selfId, icon: st.options.pIcon }); // v0.100: мини-иконка
+      } else if (st.options.pIcon) {
+        useApp.getState().setIcon(st.selfId, st.options.pIcon); // хост при переподключении — свою иконку заново
+        newRoom.send('picon', { id: st.selfId, icon: st.options.pIcon });
+      }
     });
-    if (!isHost) {
-      newRoom.send('action', { t: 'hello', id: st.selfId, name: st.options.name });
-      newRoom.send('action', { t: 'picon', id: st.selfId, icon: st.options.pIcon }); // v0.100: мини-иконка
-    } else if (st.options.pIcon) {
-      useApp.getState().setIcon(st.selfId, st.options.pIcon); // хост при переподключении — свою иконку заново
-      newRoom.send('picon', { id: st.selfId, icon: st.options.pIcon });
-    }
     st.toast('Переподключаемся через игровой хаб…', 'info');
   };
 

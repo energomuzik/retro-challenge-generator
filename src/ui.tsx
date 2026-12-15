@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode, type ButtonHTMLAttributes } from 'react';
+import { bbLog } from './blackbox'; // v0.212 чёрный ящик
 import { sfx } from './sound';
 import { useApp } from './store';
 import { coinsSplit, coinsStr } from './types';
@@ -488,7 +489,7 @@ export function PxBtn({ color = 'gold', big, small, className = '', onClick, chi
   return (
     <button
       {...rest}
-      onClick={(e) => { sfx.click(); onClick?.(e); }}
+      onClick={(e) => { sfx.click(); bbLog('ui', 'btn', { t: (e.currentTarget.textContent || '').slice(0, 40) }); onClick?.(e); }}
       className={`btn-px pixel-corners btn-${color} inline-flex items-center justify-center gap-2 ${big ? 'px-8 py-4 text-lg' : small ? 'px-3 py-1.5 text-[11px]' : 'px-5 py-2.5 text-sm'} ${className}`}
     >
       {children}
@@ -500,7 +501,7 @@ export function GhostBtn({ className = '', onClick, children, small, ...rest }: 
   return (
     <button
       {...rest}
-      onClick={(e) => { sfx.click(); onClick?.(e); }}
+      onClick={(e) => { sfx.click(); bbLog('ui', 'btn', { t: (e.currentTarget.textContent || '').slice(0, 40) }); onClick?.(e); }}
       className={`btn-ghost pixel-corners ${small ? 'px-2.5 py-1 text-[11px]' : 'px-4 py-2 text-xs'} inline-flex items-center justify-center gap-2 ${className}`}
     >
       {children}
@@ -552,7 +553,7 @@ export function Toggle({ checked, onChange, label, hint, hintSpoiler, disabled }
   return (
     <button
       disabled={disabled}
-      onClick={() => { if (disabled) return; sfx.click(); onChange(!checked); }}
+      onClick={() => { if (disabled) return; sfx.click(); bbLog('ui', 'toggle', { t: label, v: !checked }); onChange(!checked); }}
       className={`flex items-center gap-3 w-full text-left group py-1 ${disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
     >
       <span className={`relative w-12 h-6 shrink-0 border-2 transition-colors ${checked ? 'bg-teal/25 border-teal' : 'bg-[#0d1226] border-edge'}`}>

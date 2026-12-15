@@ -8,6 +8,7 @@ import { STORES } from '../db';
 import { sfx } from '../sound';
 import { downloadHostBat } from '../host/hostPackage';
 import { bbDownload, bbInfo, bbList, bbSetModes, bbStart, bbStop, bbWipe, type BbFileMeta } from '../blackbox'; // v0.211 чёрный ящик
+import { fetchTurnDoc, probeTurn } from '../turnDoc'; // v0.212 TURN-документ организатора
 import { MUSIC_AUTHOR_URL, MUSIC_AUTHOR_YT, MUSIC_TITLES, probePlaylist, useMusic } from '../music';
 import { CORES_YANDEX_URL } from '../yandexCores'; // v0.160: резерв ядер с Яндекс Диска автора
 import KeyBinder from '../KeyBinder'; // v0.171: настройка управления ВСЕХ платформ прямо в Опциях
@@ -59,6 +60,28 @@ function KeyBinderAllFamilies() {
 
 export default function OptionsScreen() {
   const { options, setOptions, setScreen, toast, refresh, roms } = useApp();
+  const [turnDocStatus, setTurnDocStatus] = useState(''); // v0.212 статус проверки TURN-документа
+
+  /* v0.212: ручная проверка цепочки TURN: документ → проба каждого сервера → своё поле */
+  const checkTurnDoc = async () => {
+    setTurnDocStatus('проверяю…');
+    const url = (options.turnDoc ?? '').trim();
+    if (!url) { setTurnDocStatus('ссылка не задана (используется впечённая константа, если есть)'); return; }
+    try {
+      const doc = await fetchTurnDoc(url);
+      const res = await Promise.all(doc.specs.map((s) => probeTurn(s)));
+      const okDoc = res.filter(Boolean).length;
+      let own = '';
+      const first = (options.turn ?? '').trim().split(',')[0].trim();
+      if (first) own = ` · своё поле: ${await probeTurn(first) ? 'работает' : 'НЕ работает'}`;
+      setTurnDocStatus(`документ: ${doc.specs.length} сервер(ов), работают ${okDoc}${own}`);
+      const good = okDoc > 0 || (doc.specs.length === 0 && !first);
+      toast(`TURN проверен: документ ${okDoc}/${doc.specs.length}${own}`, good ? 'ok' : 'err');
+    } catch (e) {
+      setTurnDocStatus(`ошибка: ${String(e).slice(0, 90)}`);
+      toast('TURN-документ не прочитан — проверь ссылку и доступ «по ссылке»', 'err');
+    }
+  };
   const [wipe, setWipe] = useState(false);
   const [wipeRoms, setWipeRoms] = useState(false);
   /* v0.83: фоновая музыка — тумблер, громкость и режим «где играть»; v0.84: + трек-статус,
@@ -781,6 +804,27 @@ export default function OptionsScreen() {
                   <span className="text-paper">логин:пароль@адрес:порт</span>. Карта и ромы при P2P идут
                   напрямую между игроками кусочками — сервер только «знакомит».
                 </p>
+                {/* v0.212 TURN-ДОКУМЕНТ ОРГАНИЗАТОРА: все игроки читают его сами при входе
+                   в комнату — игроку по дефолту нужен только код комнаты */}
+                <Field label="TURN-документ организатора (Яндекс.Диск / прямой URL — необязательно)">
+                  <input
+                    className="field-in w-full px-3 py-2 font-display text-sm tracking-wide"
+                    placeholder="https://disk.yandex.ru/i/… (доступ «по ссылке»)"
+                    value={options.turnDoc ?? ''}
+                    onChange={(e) => setOptions({ turnDoc: e.target.value.trim() })}
+                  />
+                </Field>
+                <div className="flex items-center gap-3 flex-wrap">
+                  <PxBtn small color="sky" onClick={() => { void checkTurnDoc(); }}>{Ic.globe(13)} Проверить TURN</PxBtn>
+                  {turnDocStatus && <span className="tick-label text-dim">{turnDocStatus}</span>}
+                </div>
+                <p className="text-[11px] text-faint mt-2 leading-relaxed">
+                  Приоритет автоматически: <span className="text-paper">документ организатора → своё поле → без TURN</span>.
+                  Документ читает КАЖДЫЙ игрок при создании/входе в комнату (кэш 10 минут), каждый сервер проверяется
+                  боевой пробой — нерабочий не применяется, загрузку сломать им нельзя. В документе — строки формата
+                  игры: <span className="text-paper">логин:пароль@адрес:порт</span> (по одной в строке, # — комментарий).
+                  Креды Cloudflare живут до 48 ч — обнови файл перед сессией.
+                </p>
                 </div>
               </div>
             </div>
@@ -883,7 +927,7 @@ export default function OptionsScreen() {
 
 /* ---------- v0.211 ЧЁРНЫЙ ЯЩИК: панель записи/файлов (всё локально, IndexedDB) ---------- */
 
-const BB_REASON: Record<string, string> = { manual: 'вручную', hour: 'час', session: 'сессия', exit: 'выход из вкладки' };
+const BB_REASON: Record<string, string> = { manual: 'стоп записи', hour: 'час', limit: 'предел размера', exit: 'закрытие вкладки', session: 'сессия игры' };
 
 function BlackBoxPanel() {
   const { options, setOptions, toast } = useApp();
@@ -900,7 +944,7 @@ function BlackBoxPanel() {
   }, []);
 
   const onStart = () => {
-    bbStart();
+    bbStart({ opts: JSON.stringify(options).slice(0, 1600) }); // v0.212: снапшот опций в заголовке записи
     setInfo(bbInfo());
     toast('Чёрный ящик включён — пишу меню, сеть и игру', 'ok');
     sfx.success();
@@ -938,8 +982,11 @@ function BlackBoxPanel() {
     <div className="space-y-4">
       <p className="text-[13px] text-dim leading-relaxed">
         Бортовой самописец для поиска причин: «у одного сохранение грузится, у другого нет», «игра загрузилась
-        сначала» и подобных. Пока запись включена, в лог пишется всё подряд — меню, лобби, подключение, передача
-        карты, загрузка рома и сохранения задания, краши эмулятора. Файлы хранятся{' '}
+        сначала» и подобных. Пока запись включена, ведётся ОДНА непрерывная мастер-запись (делится только по часу
+        или пределу размера), а при создании игры дополнительно пишется файл сессии. В лог идёт всё подряд: меню,
+        лобби, клики кнопок, подключение, передача карты, загрузка рома и сохранения задания, таймлайн эмулятора
+        (кто первый запустился — время каждого события абсолютное, файлы двух игроков сравниваются напрямую),
+        краши. При старте записи пишется профиль устройства (телефон/ПК, ядра, память) и снапшот опций. Файлы хранятся{' '}
         <span className="text-paper">локально в этом браузере</span>, на сайт ничего не отправляется.
         Скачанный файл (.jsonl — открывается Блокнотом) пришлите автору вместе с описанием проблемы.
       </p>
@@ -962,13 +1009,13 @@ function BlackBoxPanel() {
           checked={options.bbHourly}
           onChange={(v) => { setOptions({ bbHourly: v }); bbSetModes({ hourly: v }); }}
           label="Файл каждый час записи"
-          hint="Каждый час записанный буфер превращается в отдельный файл «…-hour.jsonl» (запись продолжается) — удобно качать по частям, если сессия длинная."
+          hint="Мастер-запись непрерывна; раз в час её текущая часть закрывается файлом «…-p1-hour.jsonl» и пишется дальше (удобно качать по частям). Выключишь — деление только по пределу размера."
         />
         <Toggle
           checked={options.bbSession}
           onChange={(v) => { setOptions({ bbSession: v }); bbSetModes({ session: v }); }}
           label="Файл по сессии игры (выход на «домик»)"
-          hint="При выходе из партии на «домик» буфер записывается в файл «…-session.jsonl» и запись продолжается — в файле ровно одна игровая сессия."
+          hint="При создании/входе в комнату и при выходе на «домик» в мастер-запись пишутся метки сессии, а ДОПОЛНИТЕЛЬНО создаётся файл «…-session-КОД.jsonl» ровно с событиями этой сессии — общая запись не прерывается."
         />
       </div>
 

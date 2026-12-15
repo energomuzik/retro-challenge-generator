@@ -401,6 +401,10 @@ export default function SegaBox({
         setStatus('ready');
         // применим текущую паузу сразу после старта (сохранение уже «впечено» через EJS_loadStateURL)
         try { frameRef.current?.contentWindow?.postMessage({ type: 'pause', paused: pausedRef.current }, '*'); } catch { /* noop */ }
+      } else if (d.type === 'ejs-state') { // v0.212 чёрный ящик: применение сохранения при старте ядра
+        bbLog('emu', 'stateApplied', { ok: (d as { ok?: number }).ok ?? 0, ms: (d as { ms?: number }).ms, err: (d as { err?: string }).err });
+      } else if (d.type === 'ejs-paused') { // v0.212 чёрный ящик: ФАКТИЧЕСКИЕ переходы паузы ядра
+        bbLog('emu', 'paused', { p: (d as { p?: number }).p, ms: (d as { ms?: number }).ms });
       } else if (d.type === 'ejs-retrying') {
         // ядро не скачалось с первого раза — идёт автоповтор
         setLoadAttempt((d as { attempt?: number }).attempt ?? 0);
@@ -577,6 +581,7 @@ export default function SegaBox({
   // внешняя пауза — сообщением в работающее ядро
   useEffect(() => {
     if (status !== 'ready') return;
+    bbLog('emu', 'pauseCmd', { p: !!paused }); // v0.212 чёрный ящик
     try { frameRef.current?.contentWindow?.postMessage({ type: 'pause', paused: !!paused }, '*'); } catch { /* noop */ }
   }, [paused, status]);
 
@@ -1069,13 +1074,20 @@ function buildHtml(core: string, padFamily: PadFamily, volume: number, bases: st
     '  try{if(emu&&typeof emu.pause==="function"&&typeof emu.play==="function"){if(p){emu.pause();}else{emu.play();}done=true;}}catch(e){}',
     '  if(!done){var g=gm();try{if(g){if(p&&g.pause){g.pause();done=true;}if(!p&&g.play){g.play();done=true;}}}catch(e){}}',
     '  if(!done){try{window.dispatchEvent(new Event(p?"blur":"focus"));done=true;}catch(e){}}',
+    '  if(done){var np=!!p;if(np!==pauseNow){pauseNow=np;try{parent.postMessage({type:"ejs-paused",p:np,ms:readyAt?Date.now()-readyAt:0},"*");}catch(e4){}}}', // v0.212
     '  return done;',
     '}',
     // насос: первые ~3.5 секунды после готовности периодически подтверждаем требуемое
     // состояние паузы — иначе ядро может стартовать раньше, чем дойдёт первое сообщение
+    'var pauseNow=null;',
     'setInterval(function(){',
     '  if(!readyAt)return;',
-    '  if(Date.now()-readyAt>3500)return;',
+    /* v0.212 ФИКС: пауза, которая ещё НЕ применилась, насосом не бросается — раньше
+       после 3.5 с она терялась навсегда (сейв на слабом устройстве грузится дольше
+       окна), ядро играло в фоне под экраном «ПАУЗА + СТАРТ ИГРЫ», и задание успевало
+       засчитать поражение (заказчик). Остальное enforcement — как раньше, 3.5 с. */
+    '  var pausing=wantPaused&&pauseNow!==true;',
+    '  if(!pausing&&Date.now()-readyAt>3500)return;',
     // v0.192: пауза при загрузке сохранения НЕ глушит ядро, пока EJS_loadStateURL ещё
     // применяется (первые ~1.5 с после готовности): раньше насос ставил паузу каждые
     // 450 мс СРАЗУ — и состояние часто не доезжало («пауза стоит, а сохранение не
@@ -1326,6 +1338,10 @@ function buildHtml(core: string, padFamily: PadFamily, volume: number, bases: st
     '          window.EJS_loadStateURL=URL.createObjectURL(new Blob([sb],{type:"application/octet-stream"}));',
     '        }catch(e){}',
     '      }',
+    /* v0.212: применяемое сохранение докладывается родителю (ok/мс) — видно в чёрном
+       ящике, дошло ли состояние и сколько оно грузилось (сравнение двух файлов —
+       «у одного загрузилось, у другого нет») */
+    '      try{(function(){var su=window.EJS_loadStateURL;if(!su)return;var of=window.fetch;if(!of)return;window.fetch=function(u,o){var r=of.call(window,u,o);try{if(String(u)===String(su)&&r){var t0=Date.now();r.then(function(res){try{parent.postMessage({type:"ejs-state",ok:(res&&res.ok)?1:0,ms:Date.now()-t0},"*");}catch(ef){}}).catch(function(err){try{parent.postMessage({type:"ejs-state",ok:0,ms:Date.now()-t0,err:String(err).slice(0,120)},"*");}catch(eg){}});}}catch(eh){}return r;};})();}catch(ei){}',
       // Автоповтор загрузки ядра: перебираем источники (свой сайт → CDN) по кругу
       // с растущей задержкой. Уже скачанное ядро браузер берёт из кэша мгновенно.
       '      var bases=' + JSON.stringify(bases) + ';',

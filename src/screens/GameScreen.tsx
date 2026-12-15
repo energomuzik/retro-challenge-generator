@@ -167,11 +167,13 @@ const taskSaveFetch = async (
     const st = useApp.getState();
     const hit = st.saveCache[saveId] ?? full?.state ?? null;
     if (hit || cancelled()) return hit;
-    if (i === 0 && askHost) { st.room?.send('needRom', { romId, saveId }); bbLog('task', 'needRomAsk', { romId, saveId }); } // v0.211
+    if (i === 0 && askHost) { st.room?.send('needRom', { romId, saveId }); bbLog('task', 'needRomAsk', { romId, saveId, host: askHost }); } // v0.211
     await new Promise((r) => setTimeout(r, 1500));
   }
   const st = useApp.getState();
-  return st.saveCache[saveId] ?? full?.state ?? null;
+  const got = st.saveCache[saveId] ?? full?.state ?? null;
+  bbLog('task', 'saveSrc', { saveId, got: !!got, cache: !!st.saveCache[saveId], idb: !!full?.state }); // v0.212: откуда взялось состояние для старта
+  return got;
 };
 
 
@@ -549,7 +551,7 @@ export default function GameScreen() {
         if (!isHost) {
           // рома нет — запрашиваем у хоста; эффект перезапустится по romReadyTick
           room?.send('needRom', { romId: task.romId, saveId: task.saveId });
-          bbLog('task', 'needRomAsk', { romId: task.romId, saveId: task.saveId }); // v0.211
+          bbLog('task', 'needRomAsk', { romId: task.romId, saveId: task.saveId, host: isHost }); // v0.211
         } else {
           useApp.getState().toast('Ром не найден в библиотеке — загрузите его в эмуляторе', 'err');
         }
@@ -604,7 +606,7 @@ export default function GameScreen() {
         if (buf) { const fn = yaCachedName(lk); useApp.getState().toast(fn ? `Ром задания скачан с «${fn}» и добавлен в библиотеку` : 'Ром задания скачан с Яндекс Диска и добавлен в библиотеку', 'ok'); }
       }
       if (!buf) {
-        if (!isHost) { room?.send('needRom', { romId: myRubgTask.romId, saveId: myRubgTask.saveId }); bbLog('task', 'needRomAsk', { romId: myRubgTask.romId, saveId: myRubgTask.saveId }); } // v0.211
+        if (!isHost) { room?.send('needRom', { romId: myRubgTask.romId, saveId: myRubgTask.saveId }); bbLog('task', 'needRomAsk', { romId: myRubgTask.romId, saveId: myRubgTask.saveId, host: false }); } // v0.211
         return;
       }
       /* v0.166/v0.190: состояние сохранения — догоняем до старта ядра (см. taskSaveFetch) */
@@ -633,7 +635,7 @@ export default function GameScreen() {
       if (!buf) buf = (await getRomData(myQTask.romId)) ?? null;
       if (!on) return;
       if (!buf) {
-        if (!isHost) { room?.send('needRom', { romId: myQTask.romId, saveId: myQTask.saveId }); bbLog('task', 'needRomAsk', { romId: myQTask.romId, saveId: myQTask.saveId }); } // v0.211
+        if (!isHost) { room?.send('needRom', { romId: myQTask.romId, saveId: myQTask.saveId }); bbLog('task', 'needRomAsk', { romId: myQTask.romId, saveId: myQTask.saveId, host: false }); } // v0.211
         return;
       }
       /* v0.166/v0.190: состояние сохранения — догоняем до старта ядра (см. taskSaveFetch) */
@@ -652,6 +654,7 @@ export default function GameScreen() {
   useEffect(() => { setQArmed(false); }, [myQJob?.cellIdx, myQJob?.startedAt]);
   const [qPaused, setQPaused] = useState(false);
   useEffect(() => { setQPaused(false); }, [myQJob?.cellIdx, myQJob?.startedAt, qArmed]);
+  useEffect(() => { bbLog('emu', 'gatePause', { mode: 'quest', armed: qArmed, paused: qPaused, peek: peekMap }); }, [qArmed, qPaused, peekMap]); // v0.212 чёрный ящик
   /* ---------- v0.207 VERSUS «ГОТОВ К ИГРЕ»: одновременный старт у всех ----------
      Нажал «Готов к игре» → движок пишет qReady[я]; когда КАЖДЫЙ участник гонки на ячейке
      готов — движок ставит qGo[cellIdx], и ЭТОТ эффект снимает паузу эмулятора у всех
@@ -678,6 +681,7 @@ export default function GameScreen() {
      паузит игру без сброса — вернулся из карты мира / нажал «Продолжить» и играешь дальше */
   const [rubgPaused, setRubgPaused] = useState(false);
   useEffect(() => { setRubgPaused(false); }, [myJob?.cellIdx, rubgJobArmed]);
+  useEffect(() => { bbLog('emu', 'gatePause', { mode: 'rubg', armed: rubgJobArmed, paused: rubgPaused, peek: peekMap }); }, [rubgJobArmed, rubgPaused, peekMap]); // v0.212 чёрный ящик
 
   /* ---------- v0.183: АВТОМАТИКА МЫШИ С ДЖОЙСТИКА ВОКРУГ ЗАДАНИЙ ----------
      Пока МОЙ эмулятор крутится в задании (совместное, личный квест/БОГАЧ/FRENDY,
