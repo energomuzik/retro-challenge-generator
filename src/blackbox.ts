@@ -22,6 +22,7 @@
 
 import { idbAll, idbDel, idbGet, idbPut } from './db';
 import { APP_VERSION } from './types';
+import { VERSION } from './version'; // v0.213: верная версия в логе
 
 export interface BbFileMeta {
   id: string;
@@ -107,7 +108,7 @@ export function bbStart(extra?: Record<string, unknown>) {
   cut = false;
   session = null;
   bbLog('rec', 'start', {
-    ver: `0.${APP_VERSION}.0`,
+    ver: VERSION, // v0.213: было 0.206.0 вместо 0.212.0 (APP_VERSION ≠ номер на заставке)
     ua: navigator.userAgent,
     platform: navigator.platform,
     cores: navigator.hardwareConcurrency,

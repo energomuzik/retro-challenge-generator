@@ -405,6 +405,10 @@ export default function SegaBox({
         bbLog('emu', 'stateApplied', { ok: (d as { ok?: number }).ok ?? 0, ms: (d as { ms?: number }).ms, err: (d as { err?: string }).err });
       } else if (d.type === 'ejs-paused') { // v0.212 чёрный ящик: ФАКТИЧЕСКИЕ переходы паузы ядра
         bbLog('emu', 'paused', { p: (d as { p?: number }).p, ms: (d as { ms?: number }).ms });
+      } else if (d.type === 'ejs-start') { // v0.213 чёрный ящик: ядро РЕАЛЬНО стартовало (первый кадр)
+        bbLog('emu', 'coreStart', { ms: (d as { ms?: number }).ms });
+      } else if (d.type === 'ejs-stateCore') { // v0.213 чёрный ящик: начальный сейв ПРИМЕНЁН в ядро
+        bbLog('emu', 'stateCore', { ms: (d as { ms?: number }).ms, bytes: (d as { bytes?: number }).bytes });
       } else if (d.type === 'ejs-retrying') {
         // ядро не скачалось с первого раза — идёт автоповтор
         setLoadAttempt((d as { attempt?: number }).attempt ?? 0);
@@ -1077,23 +1081,43 @@ function buildHtml(core: string, padFamily: PadFamily, volume: number, bases: st
     '  if(done){var np=!!p;if(np!==pauseNow){pauseNow=np;try{parent.postMessage({type:"ejs-paused",p:np,ms:readyAt?Date.now()-readyAt:0},"*");}catch(e4){}}}', // v0.212
     '  return done;',
     '}',
-    // насос: первые ~3.5 секунды после готовности периодически подтверждаем требуемое
-    // состояние паузы — иначе ядро может стартовать раньше, чем дойдёт первое сообщение
+    // насос: поддерживает требуемое состояние паузы ядра и докладывает в чёрный ящик
     'var pauseNow=null;',
+    'var stateCoreDone=false;',
+    'var stateCorePatched=false;',
+    'function patchCore(){',
+    '  if(stateCorePatched)return;',
+    '  var em=window.EJS_emulator;',
+    '  if(!em||!em.gameManager||typeof em.gameManager.loadState!=="function")return;',
+    '  stateCorePatched=true;',
+    '  var ol=em.gameManager.loadState;',
+    '  em.gameManager.loadState=function(b){',
+    '    stateCoreDone=true;',
+    '    try{parent.postMessage({type:"ejs-stateCore",ok:1,ms:readyAt?Date.now()-readyAt:0,bytes:(b&&b.length)||0},"*");}catch(e){}',
+    '    return ol.call(em.gameManager,b);',
+    '  };',
+    '  try{em.on("start",function(){try{parent.postMessage({type:"ejs-start",ms:readyAt?Date.now()-readyAt:0},"*");}catch(e){}});}catch(e2){}',
+    '}',
     'setInterval(function(){',
     '  if(!readyAt)return;',
-    /* v0.212 ФИКС: пауза, которая ещё НЕ применилась, насосом не бросается — раньше
-       после 3.5 с она терялась навсегда (сейв на слабом устройстве грузится дольше
-       окна), ядро играло в фоне под экраном «ПАУЗА + СТАРТ ИГРЫ», и задание успевало
-       засчитать поражение (заказчик). Остальное enforcement — как раньше, 3.5 с. */
-    '  var pausing=wantPaused&&pauseNow!==true;',
-    '  if(!pausing&&Date.now()-readyAt>3500)return;',
-    // v0.192: пауза при загрузке сохранения НЕ глушит ядро, пока EJS_loadStateURL ещё
-    // применяется (первые ~1.5 с после готовности): раньше насос ставил паузу каждые
-    // 450 мс СРАЗУ — и состояние часто не доезжало («пауза стоит, а сохранение не
-    // загрузилось», заказчик). Без состояния или после 1.5 с — как раньше.
-    '  if(wantPaused&&window.EJS_loadStateURL&&Date.now()-readyAt<1500)return;',
-    '  if(gm()){doPause(wantPaused);}',
+    '  patchCore();',
+    /* v0.213 ФИКС (логи чёрного ящика 15.12.2026): EmulatorJS при старте ядра САМ
+       сбрасывает свою паузу (emulator.js → startGame: this.paused=false) — пауза,
+       поставленная ДО старта ядра (на слабом устройстве ядро стартует через секунды
+       после «готовности» интерфейса), терялась, и игра бежала В ФОНЕ под экраном
+       «ПАУЗА + СТАРТ ИГРЫ»; задание успевало засчитать поражение (смартфон/слабый ПК).
+       Теперь: пауза ставится ТОЛЬКО когда ядро реально стартовало (started) и
+       enforcing НЕ прекращается никогда, пока пауза требуется (сброс ловится за
+       ≤450 мс). Пока начальный сейв ещё не применён в ядро — пауза отложена
+       (лимит 15 с на случай битого файла). */
+    '  if(wantPaused&&window.EJS_loadStateURL&&!stateCoreDone&&Date.now()-readyAt<15000)return;',
+    '  var em=window.EJS_emulator;',
+    '  if(!gm()||!em||!em.started)return;',
+    /* точечная синхронизация: ДОНАЖИМАЕМ паузу, пока флаг ядра не совпал (ловит сброс
+       startGame за ≤450 мс); когда пауза не нужна — снимаем СВОЮ паузу один раз и не
+       трогаем собственные паузы EmulatorJS (его UI/blur-паузы нас не касаются). */
+    '  if(wantPaused&&em.paused!==true){doPause(true);return;}',
+    '  if(!wantPaused&&pauseNow===true)doPause(false);',
     '},450);',
 
     'window.EJS_ready=function(){readyAt=Date.now();remapTries=0;remapPump();applyChaos();setVolNow(wantVol);try{parent.postMessage({type:"ejs-ready"},"*");}catch(e){}};',
@@ -1363,7 +1387,7 @@ function buildHtml(core: string, padFamily: PadFamily, volume: number, bases: st
     '    wantPaused=!!d.paused;',
     '    /* v0.192: см. насос — паузу с ещё применяющимся сохранением откладываем до',
     '       готовности+1.5 с (доподняет насос); снятие паузы и обычная пауза — сразу. */',
-    '    if(gm()&&(!wantPaused||!window.EJS_loadStateURL||(readyAt>0&&Date.now()-readyAt>=1500))){doPause(wantPaused);}',
+    '    if(gm()&&window.EJS_emulator&&window.EJS_emulator.started&&(!wantPaused||stateCoreDone||Date.now()-readyAt>=15000)){doPause(wantPaused);}',
     '    return;',
     '  }',
     '  if(d.type==="open-settings"){openSettings();return;}',
