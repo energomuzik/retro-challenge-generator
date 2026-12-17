@@ -39,6 +39,8 @@ if (-not $hubOk) {
     exit 1
 }
 Write-Host '  [OK] RETROPOLIA hub is up on port 9001'
+# v0.214: хаб теперь раздаёт и сам сайт (папка site) — открываем игру в браузере сразу
+Start-Process 'http://localhost:9001'
 
 # --- 2. start the Cloudflare quick tunnel ---
 $cfExe = Join-Path $root 'cloudflared.exe'

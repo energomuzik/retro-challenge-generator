@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { initApp, useApp } from './store';
+import { initAutoHub } from './useGame'; // v0.214: авто-детект хаба на адресе страницы
 import { Toasts } from './ui';
 import { MiniPlayer } from './MiniPlayer';
 import { setVolume, sfx } from './sound';
@@ -82,6 +83,7 @@ export default function App() {
 
   useEffect(() => {
     let on = true;
+    initAutoHub(); // v0.214: сайт от нашего хаба? → онлайн работает без настроек
     void initApp().finally(() => {
       if (!on) return;
       setReady(true);

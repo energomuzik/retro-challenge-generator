@@ -17,6 +17,101 @@
 
 var http = require('http');
 var crypto = require('crypto');
+var fs = require('fs');
+var path = require('path');
+
+/* =====================================================================
+ * v0.214: СТАТИКА САЙТА — хаб раздаёт и ИГРУ, и ОНЛАЙН с одного порта.
+ * Если рядом с relay-hub.js лежит папка site (собранный сайт: index.html +
+ * assets/ + emulatorjs/), игрок просто открывает http://localhost:9001 —
+ * сайт работает локально, без Гитхаба и без внешнего хостинга.
+ * Папки нет — поведение прежнее (health + только WebSocket-хаб).
+ * ===================================================================== */
+var SITE_DIR = null;
+try {
+  var siteCand = path.join(__dirname, 'site');
+  if (fs.existsSync(path.join(siteCand, 'index.html'))) SITE_DIR = siteCand;
+} catch (e) { /* ignore */ }
+
+var MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
+  '.map': 'application/json',
+  '.wasm': 'application/wasm',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon',
+  '.webp': 'image/webp',
+  '.mp3': 'audio/mpeg',
+  '.ogg': 'audio/ogg',
+  '.wav': 'audio/wav',
+  '.m4a': 'audio/mp4',
+  '.ttf': 'font/ttf',
+  '.otf': 'font/otf',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.dat': 'application/octet-stream',
+  '.bin': 'application/octet-stream',
+  '.zip': 'application/zip',
+  '.webmanifest': 'application/manifest+json'
+};
+
+/* Отдача файла из site/: защита от выхода за папку (.. и абсолютные пути),
+   SPA-fallback (путь без расширения → index.html), кэш: hashed-ассеты
+   (assets/, emulatorjs/) — на неделю, index.html — всегда свежий. */
+function serveSite(req, res) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.writeHead(405, { 'Content-Type': 'text/plain' });
+    res.end('method not allowed');
+    return;
+  }
+  var urlPath;
+  try {
+    urlPath = decodeURIComponent(String(req.url || '/').split('?')[0]);
+  } catch (e) {
+    res.writeHead(400, { 'Content-Type': 'text/plain' });
+    res.end('bad request');
+    return;
+  }
+  if (urlPath === '/') urlPath = '/index.html';
+  var root = path.resolve(SITE_DIR);
+  var filePath = path.resolve(root, '.' + urlPath);
+  if (filePath !== root && filePath.indexOf(root + path.sep) !== 0) {
+    res.writeHead(403, { 'Content-Type': 'text/plain' });
+    res.end('forbidden');
+    return;
+  }
+  fs.readFile(filePath, function (err, data) {
+    if (err) {
+      /* SPA-fallback: маршрут без расширения отдаёт index.html */
+      if (!path.extname(urlPath)) {
+        fs.readFile(path.join(root, 'index.html'), function (e2, html) {
+          if (e2) { res.writeHead(404, { 'Content-Type': 'text/plain' }); res.end('not found'); return; }
+          res.writeHead(200, { 'Content-Type': MIME['.html'], 'Cache-Control': 'no-cache' });
+          res.end(req.method === 'HEAD' ? undefined : html);
+        });
+        return;
+      }
+      res.writeHead(404, { 'Content-Type': 'text/plain' });
+      res.end('not found');
+      return;
+    }
+    var ext = path.extname(filePath).toLowerCase();
+    var immutable = urlPath.indexOf('/assets/') === 0 || urlPath.indexOf('/emulatorjs/') === 0;
+    res.writeHead(200, {
+      'Content-Type': MIME[ext] || 'application/octet-stream',
+      'Cache-Control': immutable ? 'public, max-age=604800' : 'no-cache'
+    });
+    res.end(req.method === 'HEAD' ? undefined : data);
+  });
+}
 
 var PORT = Number(process.env.PORT) || 9001;
 var GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
@@ -125,13 +220,24 @@ function broadcast(room, text, exceptId) {
   });
 }
 
-/* ---------- HTTP (health check) ---------- */
+/* ---------- HTTP (health check + статики сайта v0.214) ---------- */
 var server = http.createServer(function (req, res) {
-  if (req.url === '/health' || req.url === '/') {
+  if (req.url === '/health') {
     var total = 0;
     rooms.forEach(function (conns) { total += conns.size; });
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ ok: true, name: 'retropolia-hub', rooms: rooms.size, players: total }));
+    return;
+  }
+  if (SITE_DIR) {
+    serveSite(req, res);
+    return;
+  }
+  if (req.url === '/') {
+    var total2 = 0;
+    rooms.forEach(function (conns) { total2 += conns.size; });
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, name: 'retropolia-hub', rooms: rooms.size, players: total2 }));
     return;
   }
   res.writeHead(404);
@@ -243,6 +349,7 @@ setInterval(function () {
 }, PING_MS).unref();
 
 server.listen(PORT, function () {
-  console.log('RETROPOLIA hub is running on :' + PORT);
+  console.log('RETROPOLIA hub is running on :' + PORT + (SITE_DIR ? ' (site served from ./site)' : ' (hub only)'));
+  if (SITE_DIR) console.log('Open the game: http://localhost:' + PORT);
   console.log('Health: http://localhost:' + PORT + '/health');
 });

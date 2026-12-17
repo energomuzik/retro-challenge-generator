@@ -38,6 +38,11 @@ interface AppState {
   toasts: Toast[];
   toast: (text: string, kind?: Toast['kind']) => void;
 
+  /* v0.214 АВТО-ХАБ: адрес хаба, обнаруженного по адресу самой страницы
+     (сайт, отданный relay-hub.js локально или через туннель хоста). Заполняется
+     initAutoHub() при старте; openRoom использует его, если игрок ничего не вписал. */
+  autoHub: string;
+
   /* v0.169: предвыбор карты для редактора квизов — переход из редактора карт (кнопка
      «Квизы карты»): MapEditor сохраняет карту, пишет id сюда и открывает quizEditor;
      QuizEditor читает при монтировании и сразу сбрасывает */
@@ -218,6 +223,7 @@ export const useApp = create<AppState>()((set, get) => ({
   },
 
   toasts: [],
+  autoHub: '', // v0.214
   toast: (text, kind = 'info') => {
     bbLog('ui', 'toast', { t: text, k: kind }); // v0.211 чёрный ящик: все плашки — события
     const id = Date.now() + Math.random();

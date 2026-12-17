@@ -401,7 +401,10 @@ export default function SegaBox({
         setStatus('ready');
         // применим текущую паузу сразу после старта (сохранение уже «впечено» через EJS_loadStateURL)
         try { frameRef.current?.contentWindow?.postMessage({ type: 'pause', paused: pausedRef.current }, '*'); } catch { /* noop */ }
-      } else if (d.type === 'ejs-state') { // v0.212 чёрный ящик: применение сохранения при старте ядра
+      } else if (d.type === 'ejs-state' && !(d as { reqId?: string }).reqId) { // v0.212 телеметрия применения сохранения (БЕЗ reqId)
+        // v0.214 БАГФИКС: ветка раньше ловила ВСЕ 'ejs-state', включая ответы снапшота на
+        // get-state (они несут reqId) — pending вечно ждал таймаут 3.5 с → resolve(null) →
+        // «Эмулятор ещё не готов» в редакторе сохранений. Ответы С reqId теперь идут ниже.
         bbLog('emu', 'stateApplied', { ok: (d as { ok?: number }).ok ?? 0, ms: (d as { ms?: number }).ms, err: (d as { err?: string }).err });
       } else if (d.type === 'ejs-paused') { // v0.212 чёрный ящик: ФАКТИЧЕСКИЕ переходы паузы ядра
         bbLog('emu', 'paused', { p: (d as { p?: number }).p, ms: (d as { ms?: number }).ms });

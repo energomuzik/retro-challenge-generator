@@ -6,6 +6,34 @@ import { createHubRoom } from './hub';
 import { applyAction, type Action } from './engine';
 import type { GameMap, GameOptions, GameSession, NetMsg, RomDef, SaveDef, SessionSnapshot, TokenDir } from './types';
 import { APP_VERSION, AUTOSAVE_TIMER_MS, autosavePolicyOf, isJourneyMoveOnly, markersHash } from './types';
+
+/* v0.214 АВТО-ХАБ: если эту страницу отдал наш relay-hub.js (локальный ИГРАТЬ.bat,
+   туннель хоста или VPS-хаб со встроенным сайтом), то /health на том же адресе
+   отвечает name:'retropolia-hub' — этот же адрес и есть игровой хаб. Игроку НЕ надо
+   ничего вписывать в Опции: открыл ссылку → создай/введи код комнаты. На github.io
+   /health не существует → autoHub остаётся пустым → как раньше (peer-транспорт). */
+let autoHubDone = false;
+export function initAutoHub(): void {
+  if (autoHubDone) return;
+  autoHubDone = true;
+  try {
+    if (!/^https?:$/.test(location.protocol)) return; // file:// — не наш сервер
+    void (async () => {
+      try {
+        const r = await fetch('health', { cache: 'no-store' }); // относительный путь — тот же origin
+        const j = (await r.json()) as { ok?: number; name?: string };
+        if (j && j.ok && j.name === 'retropolia-hub') {
+          const origin = location.origin;
+          useApp.setState({ autoHub: origin });
+          bbLog('net', 'autoHub', { found: 1, base: origin });
+          useApp.getState().toast('Игровой хаб этой страницы найден — онлайн работает сразу', 'ok');
+        }
+      } catch {
+        bbLog('net', 'autoHub', { found: 0 }); // не наш сервер (например, github.io) — как раньше
+      }
+    })();
+  } catch { /* noop */ }
+}
 import { idbGet, idbPut } from './db';
 import { startDoor, loadPool, isDoorWanted } from './bogach';
 
@@ -652,7 +680,10 @@ export function openRoom(code: string, isHost: boolean, initial: { session: Game
     }
   };
 
-  const hubBase = useApp.getState().options.relayHub?.trim();
+  /* v0.214 АВТО-ХАБ: сайт, отданный хабом (локальный ИГРАТЬ.bat или туннель хоста),
+     сам является хабом — если игрок не вписал ссылку, берём адрес этой же страницы.
+     Гость открывает ссылку хоста и сразу может играть: никакого «вставь ссылку в Опции». */
+  const hubBase = useApp.getState().options.relayHub?.trim() || useApp.getState().autoHub || '';
   bbLog('net', 'roomCreate', { transport: hubBase ? 'hub' : 'peer', code, host: isHost }); // v0.211
   bbSessionBegin(code, isHost); // v0.212: метка сессии в чёрном ящике (мастер + доп. файл при выходе)
   room = hubBase
